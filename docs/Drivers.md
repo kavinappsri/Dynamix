@@ -1,25 +1,25 @@
 # The Driver System
 
 This doc should be able to give you a brief overview of how the driver system generally works, and how you can write your
-own drivers. Do keep in mind that this doc may be outdated, so your best resource should always be the source code. 
+own drivers. Do keep in mind that this doc may be outdated, so your best resource should always be the source code.
 
 ## How it works
 
-When the driver system starts (`hal::services::device::init`), The first thing it does is enumerate all the devices present.
+When the driver system starts (`hal::device::init`), The first thing it does is enumerate all the devices present.
 The exact way it does this depends on whether it's loaded with the ACPI tables or the FDT, but for either case, it constructs
-a `Device` for each device and appends it to a global registry of items. 
+a `Device` for each device and appends it to a global registry of items.
 
 The system then 'probes' i.e. starts matching the drivers and calling their `probe` function. the `probe` function essentially
-initializes your driver and device. Once that is done, it does a few checks on what is the default device, then it hands 
+initializes your driver and device. Once that is done, it does a few checks on what is the default device, then it hands
 control back to the kernel.
 
 ## Writing drivers
 
-Now, we're going to learn by actually writing a driver. Let's say ... for a UART, which has a write offset as `0x0` and a 
-read offset at `0x08`. 
+Now, we're going to learn by actually writing a driver. Let's say ... for a UART, which has a write offset as `0x0` and a
+read offset at `0x08`.
 
 ```rust
-use crate::services::mmio::Mmio;
+use crate::util::mmio::Mmio;
 
 pub struct MyUartDriver {
     regs: Mmio,
@@ -35,18 +35,18 @@ impl MyUartDriver {
 }
 ```
 
-That was quick, wasn't it? What we basically have here is a struct for our driver. A driver must be a struct, or else 
-it wouldn't be possible to create multiple instances of it. 
+That was quick, wasn't it? What we basically have here is a struct for our driver. A driver must be a struct, or else
+it wouldn't be possible to create multiple instances of it.
 
-[`Mmio`](/hal/src/services/mmio.rs) is basically a struct for writing/reading values at an offset from a certain base. You
+[`Mmio`](/hal/src/util/mmio.rs) is basically a struct for writing/reading values at an offset from a certain base. You
 aren't required to use it, you could have had `base: usize` instead of `regs: Mmio`, its just that `Mmio` makes things easier.
 
 Now, UART drivers can be used directly by the kernel, so we have to implement a trait for the kernel to communicate with
-the driver. For a uart, this trait it [`Serial`](/hal/src/driver_traits/serial.rs)
+the driver. For a uart, this trait it [`Serial`](/hal/src/device/class/serial.rs)
 
 ```rust
-use crate::services::mmio::Mmio;
-use crate::driver_traits::serial::Serial;
+use crate::util::mmio::Mmio;
+use crate::device::class::serial::Serial;
 
 pub struct MyUartDriver {
     regs: Mmio,
@@ -71,14 +71,14 @@ impl Serial for MyUartDriver {
 }
 ```
 
-Finally, we need to register our driver with the kernel, and the driver system. To do this, we define a `probe`, where we 
+Finally, we need to register our driver with the kernel, and the driver system. To do this, we define a `probe`, where we
 register our driver, and then pass the probe and our compatible matches to the kernel via the `driver!` macro.
 
 ```rust
-use crate::services::mmio::Mmio;
-use crate::services::device::Device;
-use crate::driver_traits::serial::Serial;
-use crate::driver_traits::driver::{Match, ProbeError};
+use crate::util::mmio::Mmio;
+use crate::device::Device;
+use crate::device::class::serial::Serial;
+use crate::device::driver::{Match, ProbeError};
 
 pub struct MyUartDriver {
     regs: Mmio,
@@ -116,7 +116,7 @@ driver! {
 }
 ```
 
-Here, `Match` is against what you are matching your string, i.e. ACPI device, FDT compatible, etc. `ProbeError` is what 
+Here, `Match` is against what you are matching your string, i.e. ACPI device, FDT compatible, etc. `ProbeError` is what
 error, if any, your driver returns. There is a couple you can choose from, like `NotPresent` if your device isn't even there,
 `Defer` if your waiting for a dependency driver (`Defer` will cause your probe to be run again after some time), `InitFailed`
 for a failed device initialization, etc.
@@ -126,7 +126,7 @@ for a failed device initialization, etc.
 ### Provider drivers
 
 If your writing a driver that will never be directly used by the kernel, only by other drivers (i.e. for some device
-only on a specific family of SoC) you are writing a provider driver, you can just simply not implement any trait for your 
+only on a specific family of SoC) you are writing a provider driver, you can just simply not implement any trait for your
 struct, register it with `provider::register(...)` in the probe instead.
 
 If your using a provider driver, you have to first get the `Device`, then you have to do `provider::get()` on the device
@@ -139,7 +139,7 @@ for handling that). You have a few different ways of getting the device
 * a device spawned by another driver (below): `dev.parent()`.
 
 ```rust
-use crate::services::device::Device;
+use crate::device::Device;
 
 pub fn probe(dev: &'static Device) -> Result<(), ProbeError> {
     // the clock controller's probe
@@ -155,7 +155,7 @@ pub fn probe(dev: &'static Device) -> Result<(), ProbeError> {
 ### My driver isn't listed!
 
 More often than not, you have a device that isn't listed in FDT/ACPI. Now, for your driver to load, either your consumer
-driver or provider driver, can announce a new device with `dev.spawn(name, &[ids], &[resources])`. The new device goes 
+driver or provider driver, can announce a new device with `dev.spawn(name, &[ids], &[resources])`. The new device goes
 through the usual probing, so its driver is an ordinary `driver!` that matches `Match::Spawned("id")`. It can reach whoever
 announced it with `dev.parent()`.
 
@@ -166,19 +166,19 @@ Yay! You've figured out how the driver system works!
 But have you? As I said, this file may very well be outdated, so you could have been learning the driver system from a hundred
 years ago. There's only one way to find out. Off you go to the source files!
 
-[Driver table and `driver!`](/hal/src/driver_traits/driver.rs)
+[Driver table and `driver!`](/hal/src/device/driver.rs)
 
-[Device, resources and probing](/hal/src/services/device/mod.rs)
+[Device, resources and probing](/hal/src/device/mod.rs)
 
-[Class registries](/hal/src/services/registry.rs)
+[Class registries](/hal/src/util/registry.rs)
 
-[Device tree walker](/hal/src/services/dtb.rs)
+[Device tree walker](/hal/src/firmware/dtb.rs)
 
-[Mmio](/hal/src/services/mmio.rs)
+[Mmio](/hal/src/util/mmio.rs)
 
-[Port](/hal/src/x86_64/port.rs)
+[Port](/hal/src/arch/x86_64/port.rs)
 
-[Serial](/hal/src/driver_traits/serial.rs)
+[Serial](/hal/src/device/class/serial.rs)
 
 [Example Drivers](/hal/src/drivers/mod.rs)
 
