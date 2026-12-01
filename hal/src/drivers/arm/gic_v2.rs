@@ -5,13 +5,13 @@
 //! (shared peripherals, i.e. most devices).
 
 use crate::driver;
-use crate::driver_traits::driver::{Match, ProbeError};
-use crate::driver_traits::interrupt_controller::{
+use crate::device::driver::{Match, ProbeError};
+use crate::device::class::interrupt_controller::{
     self, Claim, CpuId, InterruptController, Irq, IrqError, IrqSpec, Polarity, Trigger,
 };
-use crate::services::device::Device;
-use crate::services::mmio::Mmio;
-use crate::services::sync::IrqSpinLock;
+use crate::device::Device;
+use crate::util::mmio::Mmio;
+use crate::util::sync::IrqSpinLock;
 
 // Distributor registers
 const GICD_CTLR: usize = 0x000;

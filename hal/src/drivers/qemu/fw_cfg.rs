@@ -1,16 +1,17 @@
 //! QEMU firmware configuration (`fw_cfg`) device.
 
-use crate::services::mmu::va_to_pa;
+use crate::util::error::impl_error;
+use crate::mem::mmu::va_to_pa;
 use core::{
     mem::size_of,
     sync::atomic::{Ordering, compiler_fence},
 };
 
 use crate::driver;
-use crate::driver_traits::driver::{Match, ProbeError};
-use crate::services::device::Device;
-use crate::services::mmio::Mmio;
-use crate::services::provider;
+use crate::device::driver::{Match, ProbeError};
+use crate::device::Device;
+use crate::util::mmio::Mmio;
+use crate::device::provider;
 
 /// The `fw_cfg` file that exists when QEMU was started with `-device ramfb`.
 pub const RAMFB_FILE: &str = "etc/ramfb";
@@ -37,6 +38,11 @@ pub enum FwCfgError {
     /// A Rust object is too large to express in the device's 32-bit DMA length.
     TransferTooLarge,
 }
+
+impl_error!(FwCfgError {
+    Self::FileNameTooLong => "file name too long for an fw_cfg directory entry",
+    Self::TransferTooLarge => "transfer too large for the 32-bit DMA length",
+});
 
 /// A mapped QEMU `fw_cfg` device.
 pub struct FwCfg {

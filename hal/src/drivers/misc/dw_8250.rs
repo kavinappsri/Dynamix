@@ -1,11 +1,11 @@
 //! DesignWare 8250 UART Driver
 
-use crate::Serial;
+use crate::device::class::serial::Serial;
 use crate::driver;
-use crate::driver_traits::driver::{Match, ProbeError};
-use crate::driver_traits::serial;
-use crate::services::device::Device;
-use crate::services::mmio::Mmio;
+use crate::device::driver::{Match, ProbeError};
+use crate::device::class::serial;
+use crate::device::Device;
+use crate::util::mmio::Mmio;
 
 pub struct Dw8250Uart {
     base: Mmio,

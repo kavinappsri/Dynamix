@@ -1,9 +1,15 @@
 //! Compiles the vendored ACPICA and generates its Rust bindings.
 //!
+//! Built for every target architecture, like the FDT parser: ACPICA is only
+//! *used* where the firmware hands over ACPI tables, but compiling it
+//! everywhere keeps the code behind it free of `cfg` blocks, and is what a
+//! future ACPI-on-ARM port needs anyway. The linker drops it where nothing
+//! references it (see `-ffunction-sections` below).
+//!
 //! Needs `clang` (compiling for UEFI means COFF objects and the Windows x64
 //! ABI, which gcc cannot produce) and `libclang` for bindgen. Set `CC` /
-//! `CC_x86_64_unknown_uefi` to pick a specific clang, `LIBCLANG_PATH` to pick
-//! a specific libclang.
+//! `CC_<target>` to pick a specific clang, `LIBCLANG_PATH` to pick a specific
+//! libclang.
 //!
 //! The archive is built with `llvm-ar` (found next to the clang, or on PATH)
 //! rather than the host `ar`: Apple's `ar` cannot index COFF objects, which
@@ -36,17 +42,8 @@ const DEFINES: &[&str] = &[
 fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
 
     println!("cargo::rerun-if-changed=build.rs");
-
-    // ACPI is only used on x86_64; elsewhere this crate is an empty shell, so
-    // the aarch64/armv7 builds need neither clang nor libclang.
-    if arch != "x86_64" {
-        fs::write(out_dir.join("bindings.rs"), "").unwrap();
-        fs::write(out_dir.join("status_codes.rs"), "").unwrap();
-        return;
-    }
 
     let acpica = manifest.join("../third_party/acpica/source");
     if !acpica.join("include/acpi.h").exists() {
@@ -90,10 +87,15 @@ fn build_c(acpica: &Path, manifest: &Path, include_dirs: &[PathBuf]) {
         // stack protector (there is no runtime to provide the canary).
         .flag("-ffreestanding")
         .flag("-fno-stack-protector")
-        .flag("-mno-red-zone")
         // Lets the linker drop whatever the kernel never calls.
         .flag("-ffunction-sections")
         .flag("-fdata-sections");
+
+    // Interrupts push onto the current stack, so kernel code must not use the
+    // red zone. It is an x86-64 ABI concept; the AArch64 and Arm ABIs have none.
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+        build.flag("-mno-red-zone");
+    }
 
     // gcc cannot target UEFI, and `cc` would otherwise pick the system
     // compiler. An explicit CC still wins.
@@ -153,10 +155,7 @@ fn check_archive_index(lib: &Path) {
         && u32::from_be_bytes(data[68..72].try_into().unwrap()) > 0;
     if !has_index {
         panic!(
-            "{} has no GNU-style symbol table, so lld-link would not find any ACPICA symbols. \
-             The host `ar` cannot index COFF objects (Apple's `ar` is the usual culprit). \
-             Install LLVM (`brew install llvm`) and put its bin directory on PATH, or point \
-             AR_x86_64_unknown_uefi at its llvm-ar.",
+            "{} has no GNU-style symbol table, so the linker would not find any ACPICA symbols.",
             lib.display()
         );
     }

@@ -2,8 +2,8 @@
 //!
 //! [`TextDisplay`] is a tiny terminal that implements [`OutputStream`]
 
-use hal::services::sync::IrqSpinLock;
-use hal::Framebuffer;
+use hal::util::sync::IrqSpinLock;
+use hal::device::class::framebuffer::Framebuffer;
 
 use crate::font::{self, GLYPH_HEIGHT, GLYPH_WIDTH};
 use crate::io::OutputStream;

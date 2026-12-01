@@ -1,11 +1,11 @@
 /*
- * ACPICA platform header for DynamixOS (x86_64, UEFI-built kernel).
+ * ACPICA platform header for DynamixOS (x86_64, aarch64 and armv7 kernels).
  *
  * ACPICA includes this from `platform/acenv.h` when `_DYNAMIX` is defined
  * (see third_party/acpica-dynamix.patch). It is deliberately kept out of the
  * vendored ACPICA tree, in this crate, so it stays ours.
  *
- * Contract with the Rust OSL (hal/src/services/acpica_osl.rs):
+ * Contract with the Rust OSL (hal/src/firmware/acpi/osl/mod.rs):
  *  - ACPI_USE_LOCAL_CACHE: ACPICA keeps its own object caches, so the OSL
  *    does not implement AcpiOsCreateCache and friends.
  *  - AcpiOsAllocateZeroed is the OSL's (USE_NATIVE_ALLOCATE_ZEROED).
@@ -18,7 +18,19 @@
 #ifndef __ACDYNAMIX_H__
 #define __ACDYNAMIX_H__
 
+/* Native pointer width: 64 on x86_64 and aarch64, 32 on armv7. */
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 4
+#define ACPI_MACHINE_WIDTH          32
+/*
+ * Without this, 32-bit builds expect the platform to supply the
+ * ACPI_DIV_64_BY_32 / ACPI_SHIFT_RIGHT_64 helper macros. Plain C 64-bit
+ * division is fine here: the compiler lowers it to compiler-rt/compiler_builtins
+ * routines (__aeabi_uldivmod on Arm), which the Rust side already links.
+ */
+#define ACPI_USE_NATIVE_DIVIDE
+#else
 #define ACPI_MACHINE_WIDTH          64
+#endif
 #define ACPI_USE_LOCAL_CACHE
 
 /* The OSL provides AcpiOsAllocateZeroed itself; skip ACPICA's default one. */
@@ -54,8 +66,16 @@
 #define toupper     acpica_toupper
 #define vsnprintf   acpica_vsnprintf
 
-/* Cache flush used around sleep-state entry. */
+/*
+ * Cache flush used around sleep-state entry. Only x86 has an instruction that
+ * writes back the whole cache; elsewhere ACPICA's sleep path is not used (it
+ * is x86 PM1 hardware), so this is just a compiler barrier.
+ */
+#if defined(__x86_64__) || defined(__i386__)
 #define ACPI_FLUSH_CPU_CACHE()      __asm__ volatile ("wbinvd" ::: "memory")
+#else
+#define ACPI_FLUSH_CPU_CACHE()      __asm__ volatile ("" ::: "memory")
+#endif
 
 /*
  * Global Lock (FACS): the handshake with firmware (embedded controller etc.)

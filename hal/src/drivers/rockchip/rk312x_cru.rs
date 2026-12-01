@@ -4,11 +4,12 @@
 //! this does not use a usual "read-modify-write" cycle, instead using the upper 16 bits of a
 //! 32 bit write as a write mask
 
+use crate::util::error::impl_error;
 use crate::driver;
-use crate::driver_traits::driver::{Match, ProbeError};
-use crate::services::device::Device;
-use crate::services::mmio::Mmio;
-use crate::services::provider;
+use crate::device::driver::{Match, ProbeError};
+use crate::device::Device;
+use crate::util::mmio::Mmio;
+use crate::device::provider;
 
 /// Why a clock request failed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -16,6 +17,11 @@ pub enum ClockError {
     UnreachableRate,
     ParentUnavailable,
 }
+
+impl_error!(ClockError {
+    Self::UnreachableRate => "the requested clock rate cannot be reached",
+    Self::ParentUnavailable => "the parent clock is unavailable",
+});
 
 const OSC_HZ: u32 = 24_000_000;
 

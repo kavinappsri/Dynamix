@@ -1,11 +1,11 @@
 //! 16550-compatible polling UART over x86 port I/O (the PC's COM ports).
 
-use crate::Serial;
+use crate::device::class::serial::Serial;
 use crate::driver;
-use crate::driver_traits::driver::{Match, ProbeError};
-use crate::driver_traits::serial;
-use crate::services::device::{Device, IoPorts};
-use crate::x86_64::port::{inb, outb};
+use crate::device::driver::{Match, ProbeError};
+use crate::device::class::serial;
+use crate::device::{Device, IoPorts};
+use crate::arch::port::{inb, outb};
 
 /// Upper bound on status polls per transmitted byte, so a machine with no
 /// working UART cannot hang the fault and panic paths that print through it.

@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use hal::Serial;
+use hal::device::class::serial::Serial;
 
 pub trait OutputStream: Sync {
     /// Writes one byte.

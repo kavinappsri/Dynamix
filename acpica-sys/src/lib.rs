@@ -20,10 +20,11 @@
 //! `ACPI_OBJECT`, ...). The safe, Rust-shaped layer lives in `hal`.
 //!
 //! ACPICA calls *into* the kernel through the OS services layer (`AcpiOs*`);
-//! that layer is `hal::services::acpica_osl`, and those functions are
+//! that layer is `hal::firmware::acpi::osl`, and those functions are
 //! deliberately not declared here.
 //!
-//! Only built for x86_64; on other architectures this crate is empty.
+//! Built for every architecture (see `build.rs`), whether or not the machine
+//! ends up using ACPI.
 
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 

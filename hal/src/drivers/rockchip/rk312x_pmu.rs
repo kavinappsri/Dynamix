@@ -2,13 +2,14 @@
 //!
 //! Referenced from the corresponding driver for linux and the rk3128 TRM (ch14)
 
+use crate::util::error::impl_error;
 use crate::driver;
-use crate::driver_traits::driver::{Match, ProbeError};
-use crate::services::addr::{PhysAddr, PhysRange};
-use crate::services::device::{Device, Resource};
-use crate::services::mmio::Mmio;
-use crate::services::provider;
-use crate::services::timer::delay_ms;
+use crate::device::driver::{Match, ProbeError};
+use crate::mem::addr::{PhysAddr, PhysRange};
+use crate::device::{Device, Resource};
+use crate::util::mmio::Mmio;
+use crate::device::provider;
+use crate::runtime::timer::delay_ms;
 
 /// The PMU's `compatible` string, which is also the id of the device that
 /// [`obtain`] spawns when the board's tree does not describe one.
@@ -26,6 +27,10 @@ pub enum PowerDomainError {
     /// requested change.
     Timeout,
 }
+
+impl_error!(PowerDomainError {
+    Self::Timeout => "timed out waiting for the power domain",
+});
 
 const PMU_PWRDN_CON: usize = 0x04;
 const PMU_PWRDN_ST: usize = 0x08;

@@ -9,11 +9,11 @@ mod input;
 use core::sync::atomic::{AtomicU16, Ordering, fence};
 
 use crate::driver;
-use crate::driver_traits::driver::{Match, ProbeError};
-use crate::services::device::{Device, Resource};
-use crate::services::mmio::Mmio;
-use crate::services::pmm;
-use crate::services::provider;
+use crate::device::driver::{Match, ProbeError};
+use crate::device::{Device, Resource};
+use crate::util::mmio::Mmio;
+use crate::mem::pmm;
+use crate::device::provider;
 
 const MAGIC: usize = 0x000;
 const VERSION: usize = 0x004;

@@ -7,13 +7,13 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use hal::services::heap::KernelHeap;
-use hal::services::pmm;
+use hal::mem::heap::KernelHeap;
+use hal::mem::pmm;
 
 pub fn run(heap: &KernelHeap) {
     // Start from a trimmed heap so the leak check at the end compares like with like.
     heap.trim();
-    let frames_before = pmm::stats().expect("PMM not ready").0;
+    let frames_before = pmm::stats().expect("PMM not ready").frames_free;
     let stats_before = heap.stats();
 
     // A single small object.
@@ -78,5 +78,5 @@ pub fn run(heap: &KernelHeap) {
     let stats_after = heap.stats();
     assert_eq!(stats_after.small_live_bytes, stats_before.small_live_bytes, "heap: small blocks leaked");
     assert_eq!(stats_after.large_frames, stats_before.large_frames, "heap: large blocks leaked");
-    assert_eq!(pmm::stats().expect("PMM not ready").0, frames_before, "heap: frames leaked");
+    assert_eq!(pmm::stats().expect("PMM not ready").frames_free, frames_before, "heap: frames leaked");
 }

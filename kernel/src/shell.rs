@@ -9,8 +9,8 @@ use crate::console::Console;
 use crate::logo;
 use crate::global::HEAP;
 
-use hal::driver_traits::framebuffer::Framebuffer;
-use hal::services::fault::{self, CrashKind};
+use hal::device::class::framebuffer::Framebuffer;
+use hal::runtime::fault::{self, CrashKind};
 
 
 pub enum Command {
@@ -33,7 +33,7 @@ pub fn run(console: &mut Console, display: Option<&dyn Framebuffer>) -> ! {
     loop {
         // Deferred work (interrupt bottom halves) runs here, between commands.
         // `read_line` below blocks, so nothing runs while a prompt is waiting.
-        hal::services::work::run_pending();
+        hal::runtime::work::run_pending();
 
         // Cleared at the top, not the bottom: the usage branches below
         // `continue`, and a stale half-typed line must not leak into the next one.
@@ -96,7 +96,7 @@ pub fn run(console: &mut Console, display: Option<&dyn Framebuffer>) -> ! {
             }
             Command::Shutdown => {
                 let _ = writeln!(console, "Shutting down... :)");
-                hal::services::power::system_off();
+                hal::runtime::power::system_off();
             }
             Command::Stats => {
                 let Some(service) = args.get(1) else {
@@ -106,12 +106,12 @@ pub fn run(console: &mut Console, display: Option<&dyn Framebuffer>) -> ! {
 
                 match *service {
                     "pmm" => {
-                        match hal::services::pmm::stats() {
-                            Ok((free, total)) => {
-                                let _ = writeln!(console, "Pmm stats:\nfree frames: {free}\ntotal frames: {total}");
+                        match hal::mem::pmm::stats() {
+                            Ok(stats) => {
+                                let _ = writeln!(console, "Pmm stats:\nfree frames: {}\ntotal frames: {}", stats.frames_free, stats.frames_total);
                             }
                             Err(e) => {
-                                let _ = writeln!(console, "ERROR!\n{e:?}");
+                                let _ = writeln!(console, "ERROR!\n{e}");
                             }
                         }
                     }
@@ -120,13 +120,13 @@ pub fn run(console: &mut Console, display: Option<&dyn Framebuffer>) -> ! {
                         let _ = writeln!(console, "{:#?}", stats);
                     }
                     "work" => {
-                        let _ = writeln!(console, "{:#?}", hal::services::work::stats());
+                        let _ = writeln!(console, "{:#?}", hal::runtime::work::stats());
                     }
                     "timer" => {
-                        let _ = writeln!(console, "{:#?}", hal::services::timer::stats());
+                        let _ = writeln!(console, "{:#?}", hal::runtime::timer::stats());
                     }
                     "klog" => {
-                        let _ = writeln!(console, "{:#?}", hal::services::klog::stats());
+                        let _ = writeln!(console, "{:#?}", hal::runtime::klog::stats());
                     }
                     _ => {
                         let _ = writeln!(console, "Unknown service");
@@ -134,8 +134,8 @@ pub fn run(console: &mut Console, display: Option<&dyn Framebuffer>) -> ! {
                 }
             }
             Command::Lslog => {
-                let dumped = hal::services::klog::dump(console, 0);
-                let stats = hal::services::klog::stats();
+                let dumped = hal::runtime::klog::dump(console, 0);
+                let stats = hal::runtime::klog::stats();
                 if dumped.lost > 0 || stats.dropped > 0 {
                     let _ = writeln!(console, "-- {} older records were overwritten --", stats.dropped);
                 }
@@ -145,34 +145,34 @@ pub fn run(console: &mut Console, display: Option<&dyn Framebuffer>) -> ! {
                     let _ = writeln!(console, "Usage: sleep <milliseconds>");
                     continue;
                 };
-                let start = hal::services::timer::now_ns();
-                hal::services::timer::sleep(core::time::Duration::from_millis(ms));
-                let elapsed_us = hal::services::timer::now_ns().wrapping_sub(start) / 1_000;
+                let start = hal::runtime::timer::now_ns();
+                hal::runtime::timer::sleep(core::time::Duration::from_millis(ms));
+                let elapsed_us = hal::runtime::timer::now_ns().wrapping_sub(start) / 1_000;
                 let _ = writeln!(console, "Slept {}.{:03} ms", elapsed_us / 1_000, elapsed_us % 1_000);
             }
             Command::Uptime => {
-                let ms = hal::services::timer::now_ns() / 1_000_000;
+                let ms = hal::runtime::timer::now_ns() / 1_000_000;
                 let _ = writeln!(console, "Up {}.{:03} s", ms / 1_000, ms % 1_000);
             }
             Command::Lsdev => {
                 // Devices no driver in this kernel knows are left out unless asked for.
                 let all = args.get(1).copied() == Some("all");
-                for device in hal::services::device::devices() {
+                for device in hal::device::devices() {
                     let state = device.state();
-                    if !all && state == hal::services::device::State::NoDriver {
+                    if !all && state == hal::device::State::NoDriver {
                         continue;
                     }
                     let _ = write!(console, "{:<28} {}", device.name(), state);
                     if let Ok(resources) = device.resources() {
                         for resource in resources.iter().take(1) {
                             match resource {
-                                hal::services::device::Resource::Mem(range) => {
+                                hal::device::Resource::Mem(range) => {
                                     let _ = write!(console, ", mem {:#x}", range.start().as_usize());
                                 }
-                                hal::services::device::Resource::Io(ports) => {
+                                hal::device::Resource::Io(ports) => {
                                     let _ = write!(console, ", io {:#x}", ports.base());
                                 }
-                                hal::services::device::Resource::Irq(_) => {}
+                                hal::device::Resource::Irq(_) => {}
                             }
                         }
                     }

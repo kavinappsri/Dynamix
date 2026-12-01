@@ -5,13 +5,12 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::{CONFIG, QUEUE_SIZE, Queue, Transport};
 use crate::driver;
-use crate::driver_traits::driver::{Match, ProbeError};
-use crate::driver_traits::interrupt_controller::Irq;
-use crate::driver_traits::keyboard::{self, KeyCode, KeyEvent, Keyboard};
-use crate::services::device::Device;
-use crate::services::interrupts::{self, IrqStatus};
-use crate::services::provider;
-use crate::services::queue::{EventQueue, QueueStats};
+use crate::device::driver::{Match, ProbeError};
+use crate::device::class::keyboard::{self, KeyCode, KeyEvent, Keyboard};
+use crate::device::Device;
+use crate::runtime::interrupts::{self, IrqStatus};
+use crate::device::provider;
+use crate::util::queue::{EventQueue, QueueStats};
 
 const EVENT_SIZE: usize = 8;
 /// Events kept for a reader that is slow to come.
@@ -89,9 +88,7 @@ impl Keyboard for VirtioKeyboard {
     }
 }
 
-fn on_irq(_irq: Irq, ctx: *mut ()) -> IrqStatus {
-    // SAFETY: `ctx` is the leaked `VirtioKeyboard` that `probe` registered.
-    let keyboard = unsafe { &*ctx.cast::<VirtioKeyboard>() };
+fn on_irq(keyboard: &VirtioKeyboard) -> IrqStatus {
     if keyboard.transport.ack_interrupt() == 0 {
         return IrqStatus::NotMine;
     }
@@ -138,8 +135,7 @@ fn probe(dev: &'static Device) -> Result<(), ProbeError> {
         }));
 
     // No usable interrupt is not fatal: the keyboard is polled instead.
-    let ctx = core::ptr::from_ref(keyboard).cast_mut().cast::<()>();
-    if interrupts::request(dev, 0, on_irq, ctx).is_ok() {
+    if interrupts::request(dev, 0, move |_irq| on_irq(keyboard)).is_ok() {
         keyboard.irq_driven.store(true, Ordering::Release);
     }
 

@@ -1,13 +1,12 @@
 //! Boot-time exercise of the deferred work queue.
 
-use core::ptr::null_mut;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
-use hal::services::cpu;
-use hal::services::interrupts::{self, Irq, IrqStatus};
-use hal::services::work::{self, WorkError};
+use hal::arch::cpu;
+use hal::runtime::interrupts::{self, Irq, IrqStatus};
+use hal::runtime::work::{self, WorkError};
 
-/// Each item appends its context digit, so the final value shows the order.
+/// Each item appends its digit, so the final value shows the order.
 static LOG: AtomicU32 = AtomicU32::new(0);
 static CHAINED: AtomicU32 = AtomicU32::new(0);
 static IRQ_WORK_RAN: AtomicU32 = AtomicU32::new(0);
@@ -15,29 +14,28 @@ static IRQ_WORK_CTX: AtomicUsize = AtomicUsize::new(0);
 static IRQ_CALLS: AtomicU32 = AtomicU32::new(0);
 static IRQ_SUBMIT_OK: AtomicU32 = AtomicU32::new(0);
 
-fn append(ctx: *mut ()) {
-    let digit = ctx as usize as u32;
+fn append(digit: u32) {
     LOG.store(LOG.load(Ordering::Relaxed) * 10 + digit, Ordering::Relaxed);
 }
 
 /// Submits another item while running, to prove the lock is not held.
-fn chain(_ctx: *mut ()) {
-    let _ = work::submit(chained_tail, null_mut::<()>());
+fn chain() {
+    let _ = work::submit(chained_tail);
 }
 
-fn chained_tail(_ctx: *mut ()) {
+fn chained_tail() {
     CHAINED.fetch_add(1, Ordering::Relaxed);
 }
 
-fn noop(_ctx: *mut ()) {}
+fn noop() {}
 
-fn irq_work(ctx: *mut ()) {
-    IRQ_WORK_CTX.store(ctx as usize, Ordering::Relaxed);
+fn irq_work(value: usize) {
+    IRQ_WORK_CTX.store(value, Ordering::Relaxed);
     IRQ_WORK_RAN.fetch_add(1, Ordering::Relaxed);
 }
 
-fn irq_handler(_irq: Irq, _ctx: *mut ()) -> IrqStatus {
-    if work::submit(irq_work, 7 as *mut ()).is_ok() {
+fn irq_handler(_irq: Irq) -> IrqStatus {
+    if work::submit(|| irq_work(7)).is_ok() {
         IRQ_SUBMIT_OK.fetch_add(1, Ordering::Relaxed);
     }
     IRQ_CALLS.fetch_add(1, Ordering::Relaxed);
@@ -45,8 +43,8 @@ fn irq_handler(_irq: Irq, _ctx: *mut ()) -> IrqStatus {
 }
 
 fn fifo_and_context() -> Result<(), &'static str> {
-    for digit in 1..=3usize {
-        work::submit(append, digit as *mut ()).map_err(|_| "submit failed")?;
+    for digit in 1..=3u32 {
+        work::submit(move || append(digit)).map_err(|_| "submit failed")?;
     }
     if work::pending() != 3 {
         return Err("pending count wrong after submitting three items");
@@ -67,7 +65,7 @@ fn fifo_and_context() -> Result<(), &'static str> {
 }
 
 fn submit_from_item() -> Result<(), &'static str> {
-    work::submit(chain, null_mut::<()>()).map_err(|_| "submit failed")?;
+    work::submit(chain).map_err(|_| "submit failed")?;
     // Only the item that was waiting runs; the one it queued waits.
     if work::run_pending() != 1 {
         return Err("run_pending ran items submitted during the call");
@@ -84,9 +82,9 @@ fn submit_from_item() -> Result<(), &'static str> {
 fn full_queue() -> Result<(), &'static str> {
     let rejected_before = work::stats().rejected;
     for _ in 0..work::CAPACITY {
-        work::submit(noop, null_mut::<()>()).map_err(|_| "queue filled up early")?;
+        work::submit(noop).map_err(|_| "queue filled up early")?;
     }
-    if work::submit(noop, null_mut::<()>()) != Err(WorkError::Full) {
+    if work::submit(noop) != Err(WorkError::Full) {
         return Err("a full queue accepted another item");
     }
     if work::stats().rejected != rejected_before + 1 {
@@ -101,8 +99,8 @@ fn full_queue() -> Result<(), &'static str> {
 
 fn fifo_after_wrap() -> Result<(), &'static str> {
     LOG.store(0, Ordering::Relaxed);
-    for digit in 4..=6usize {
-        work::submit(append, digit as *mut ()).map_err(|_| "submit failed after wrap")?;
+    for digit in 4..=6u32 {
+        work::submit(move || append(digit)).map_err(|_| "submit failed after wrap")?;
     }
     work::run_pending();
     if LOG.load(Ordering::Relaxed) != 456 {
@@ -117,7 +115,7 @@ fn from_interrupt() -> Result<(), &'static str> {
     let Some(irq) = interrupts::software_irq(0) else {
         return Ok(());
     };
-    let handle = interrupts::register(irq, irq_handler, core::ptr::null_mut())
+    let handle = interrupts::register(irq, irq_handler)
         .map_err(|_| "could not register the test handler")?;
     interrupts::enable(irq).map_err(|_| "could not enable the test interrupt")?;
 

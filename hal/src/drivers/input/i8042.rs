@@ -7,14 +7,14 @@ use alloc::boxed::Box;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::driver;
-use crate::driver_traits::driver::{Match, ProbeError};
-use crate::driver_traits::interrupt_controller::Irq;
-use crate::driver_traits::keyboard::{self, KeyCode, KeyEvent, Keyboard};
-use crate::services::device::Device;
-use crate::services::interrupts::{self, IrqError, IrqHandle, IrqStatus};
-use crate::services::queue::{EventQueue, QueueStats};
-use crate::services::sync::IrqSpinLock;
-use crate::x86_64::port::{inb, outb};
+use crate::device::driver::{Match, ProbeError};
+use crate::device::class::interrupt_controller::Irq;
+use crate::device::class::keyboard::{self, KeyCode, KeyEvent, Keyboard};
+use crate::device::Device;
+use crate::runtime::interrupts::{self, IrqError, IrqHandle, IrqStatus};
+use crate::util::queue::{EventQueue, QueueStats};
+use crate::util::sync::IrqSpinLock;
+use crate::arch::port::{inb, outb};
 
 const DEFAULT_DATA_PORT: u16 = 0x60;
 const DEFAULT_COMMAND_PORT: u16 = 0x64;
@@ -259,12 +259,6 @@ impl Keyboard for I8042 {
     }
 }
 
-fn on_irq(_irq: Irq, ctx: *mut ()) -> IrqStatus {
-    // SAFETY: `ctx` is the leaked `I8042` that `probe` passed to `request_irq`.
-    let keyboard = unsafe { &*ctx.cast::<I8042>() };
-    if keyboard.drain() > 0 { IrqStatus::Handled } else { IrqStatus::NotMine }
-}
-
 /// Hooks IRQ 1 to `keyboard`.
 fn hook_irq(dev: &Device, keyboard: &'static I8042) -> Result<IrqHandle, ProbeError> {
     // ACPI's legacy IRQ descriptors name ISA lines. What an ISA line is
@@ -277,8 +271,8 @@ fn hook_irq(dev: &Device, keyboard: &'static I8042) -> Result<IrqHandle, ProbeEr
         .unwrap_or(1);
     let wiring = interrupts::isa_irq(line).ok_or(ProbeError::NotPresent)?;
 
-    let ctx = core::ptr::from_ref(keyboard).cast_mut().cast::<()>();
-    interrupts::request_irq(wiring.irq, wiring.trigger, wiring.polarity, on_irq, ctx).map_err(|error| match error {
+    let on_irq = move |_irq: Irq| if keyboard.drain() > 0 { IrqStatus::Handled } else { IrqStatus::NotMine };
+    interrupts::request_irq(wiring.irq, wiring.trigger, wiring.polarity, on_irq).map_err(|error| match error {
         IrqError::NoController => ProbeError::Defer,
         _ => ProbeError::InitFailed,
     })

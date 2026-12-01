@@ -1,6 +1,6 @@
 //! Boot-time exercise of the timer service.
 
-use hal::services::timer;
+use hal::runtime::timer;
 
 /// Generous: busy-waits are time based, but a VM can be descheduled mid-wait.
 const SLOP_NS: u64 = 250_000_000;

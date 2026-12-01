@@ -7,20 +7,20 @@
 //! timer), which only the interrupt controller can decode, so the controller
 //! has to be bound first.
 
-#[cfg(target_arch = "aarch64")]
-use crate::aarch64::aarch64_timer as arch;
-#[cfg(target_arch = "arm")]
-use crate::armv7::armv7_timer as arch;
-
+use crate::arch::timer as arch;
 use crate::driver;
-use crate::driver_traits::driver::{Match, ProbeError};
-use crate::driver_traits::event_timer::{self, EventTimer};
-use crate::driver_traits::interrupt_controller::Irq;
-use crate::services::device::Device;
+use crate::device::driver::{Match, ProbeError};
+use crate::device::class::event_timer::{self, EventTimer};
+use crate::device::class::interrupt_controller::Irq;
+use crate::device::Device;
 
 /// Which entry of `interrupts` is the non-secure physical timer: secure
 /// physical, non-secure physical, virtual, hypervisor.
 const NON_SECURE_PHYSICAL: usize = 1;
+
+/// The architecture's fixed PPI for the non-secure physical timer, used when
+/// the device tree does not say.
+const FALLBACK_TIMER_IRQ: Irq = Irq(30);
 
 struct GenericTimer {
     irq: Irq,
@@ -47,7 +47,7 @@ fn probe(dev: &'static Device) -> Result<(), ProbeError> {
         // The controller is not up yet.
         Err(ProbeError::Defer) => return Err(ProbeError::Defer),
         // A tree that does not say gets the architecture's fixed PPI.
-        Err(_) => arch::FALLBACK_TIMER_IRQ,
+        Err(_) => FALLBACK_TIMER_IRQ,
     };
     event_timer::register(dev, GenericTimer { irq });
     Ok(())

@@ -5,54 +5,35 @@
 //!
 //! The crate is `no_std` and deliberately small. It provides:
 //!
-//! * the boot path for each architecture (`boot`, `x86_64::{uefi, handoff}`),
-//!   ending in a [`services::boot_info::BootInfo`] passed to the kernel's `rust_main`;
-//! * architecture-neutral services (`services`): MMU, physical memory manager,
-//!   exceptions, timer, power, and the device model
-//!   ([`services::device`]), which turns a device tree or the ACPI namespace
-//!   into devices and probes drivers for them;
-//! * driver traits, the driver table and the registries of bound drivers
-//!   (`driver_traits`), plus the drivers themselves (`drivers`).
+//! * the architecture backends (`arch`) and the boot path (`boot`, plus each
+//!   backend's entry point), ending in a [`firmware::boot_info::BootInfo`] passed to the kernel's the kernel entry point;
+//! * what the firmware says about the machine (`firmware`): the device tree,
+//!   ACPI (via ACPICA, built for every architecture) and the boot information;
+//! * the device model ([`device`]): turns a device tree or the ACPI namespace
+//!   into devices and probes drivers for them. It also holds the device
+//!   classes ([`device::class`]) and the driver table ([`device::driver`]);
+//! * memory (`mem`): addresses, physical memory manager, heap and MMU;
+//! * runtime services (`runtime`): interrupt dispatch, timers, deferred work,
+//!   logging, fault reporting and power;
+//! * small shared building blocks (`util`), and the drivers themselves
+//!   (`drivers`).
 //!
 //! # Examples
 //!
 //! ```ignore
-//! hal::services::device::init(hardware)?;
+//! hal::device::init(hardware)?;
 //!
-//! let uart = hal::active_serial().expect("no serial port");
+//! let uart = hal::device::class::serial::primary().expect("no serial port");
 //! uart.write_byte(b'!');
 //! ```
 
 extern crate alloc;
 
-/// Aarch64 dependent features
-#[cfg(target_arch = "aarch64")]
-pub mod aarch64;
-
-#[cfg(target_arch = "arm")]
-pub mod armv7;
-
-pub mod drivers;
-pub mod services;
-pub mod driver_traits;
-
-#[cfg(target_arch = "x86_64")]
-pub mod x86_64;
+pub mod arch;
 pub mod boot;
-
-pub use driver_traits::framebuffer::{Framebuffer, FramebufferError};
-pub use driver_traits::serial::{Serial, active_serial};
-
-// Boot assembly compilation
-#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
-use core::arch::global_asm;
-
-#[cfg(target_arch = "aarch64")]
-global_asm!(include_str!("asm/aarch64/aarch64_boot.s"));
-
-#[cfg(target_arch = "arm")]
-global_asm!(include_str!("asm/armv7/armv7_boot.s"));
-
-#[cfg(not(any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64")))]
-compile_error!("This architecture is currently not supported");
-
+pub mod device;
+pub mod drivers;
+pub mod firmware;
+pub mod mem;
+pub mod runtime;
+pub mod util;

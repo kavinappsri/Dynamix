@@ -2,15 +2,15 @@
 
 use core::mem::size_of;
 
-use crate::driver_traits::framebuffer::FramebufferError::{DestinationOutOfBounds, DimensionsOverflow, SourceTooSmall};
+use crate::device::class::framebuffer::FramebufferError::{DestinationOutOfBounds, DimensionsOverflow, SourceTooSmall};
 use crate::drivers::qemu::fw_cfg::{FwCfg, RAMFB_FILE};
 use crate::driver;
-use crate::driver_traits::driver::{Match, ProbeError};
-use crate::driver_traits::framebuffer;
-use crate::services::device::Device;
-use crate::services::provider;
-use crate::services::pmm;
-use crate::{Framebuffer, FramebufferError};
+use crate::device::driver::{Match, ProbeError};
+use crate::device::class::framebuffer;
+use crate::device::Device;
+use crate::device::provider;
+use crate::mem::pmm;
+use crate::device::class::framebuffer::{Framebuffer, FramebufferError};
 
 const XRGB8888: u32 = 0x3432_5258;
 const WIDTH: usize = 1280;

@@ -9,17 +9,17 @@
 
 
 use crate::driver;
-use crate::driver_traits::driver::{Match, ProbeError};
-use crate::driver_traits::framebuffer;
-use crate::services::device::{Device, FdtLink};
-use crate::services::provider;
-use crate::driver_traits::framebuffer::{FramebufferError, Framebuffer};
-use crate::services::mmio::Mmio;
+use crate::device::driver::{Match, ProbeError};
+use crate::device::class::framebuffer;
+use crate::device::{Device, FdtLink};
+use crate::device::provider;
+use crate::device::class::framebuffer::{FramebufferError, Framebuffer};
+use crate::util::mmio::Mmio;
 use crate::drivers::rockchip::rk312x_cru::{Rk3126Clock, Rk3126Cru};
 use crate::drivers::rockchip::rk312x_pmu::{self, Rk3126PowerDomain, Rk3126Pmu};
-use crate::services::addr::PhysRange;
-use crate::services::pmm;
-use crate::services::mmu;
+use crate::mem::addr::PhysRange;
+use crate::mem::pmm;
+use crate::mem::mmu;
 // --- Register Offsets ---
 
 const SYS_CTRL: usize = 0x00;

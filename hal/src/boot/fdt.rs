@@ -1,7 +1,7 @@
 //! Device-tree boot path (aarch64 and armv7).
 
-use crate::services::boot_info::{BootInfo, HardwareDescription, RegionList};
-use crate::services::dtb::Dtb;
+use crate::firmware::boot_info::{BootInfo, HardwareDescription, RegionList};
+use crate::firmware::dtb::Dtb;
 
 /// Called by the assembly boot stub with the bootloader's DTB pointer, once
 /// the MMU is on and the CPU is running in the higher half.

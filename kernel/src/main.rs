@@ -27,11 +27,11 @@ use core::panic::PanicInfo;
 
 use crate::global::*;
 
-use hal::Framebuffer;
-use hal::services::addr::{PhysAddr, PhysRange};
-use hal::services::boot_info::BootInfo;
-use hal::services::cpu;
-use selftest::{heap_test, irq_test, time_test, work_test};
+use hal::device::class::framebuffer::Framebuffer;
+use hal::mem::addr::{PhysAddr, PhysRange};
+use hal::firmware::boot_info::BootInfo;
+use hal::arch::cpu;
+use selftest::{heap_test, irq_test, time_test, timer_test, work_test};
 
 use crate::io::{Broadcast, InputStream, OutputStream, SerialStream, StreamWriter};
 use crate::keyboard::KeyboardStream;
@@ -41,13 +41,14 @@ use crate::text_display::TextDisplay;
 /// report as a CPU exception would (message, location, backtrace) and halts.
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    hal::services::fault::panic(info)
+    hal::runtime::fault::panic(info)
 }
 
 const DEV_AUTO_SHUTDOWN_MS: Option<u64> = None;
 const DEV_HEAP_SELFTEST: bool = true;
 const DEV_IRQ_SELFTEST: bool = true;
 const DEV_TIME_SELFTEST: bool = true;
+const DEV_TIMER_CALLBACK_SELFTEST: bool = true;
 const DEV_WORK_SELFTEST: bool = true;
 
 /// Prints a self-test verdict.
@@ -58,20 +59,21 @@ fn report_selftest<E: core::fmt::Display>(log: &mut impl Write, name: &str, outc
     };
 }
 
-#[unsafe(no_mangle)]
-pub fn rust_main(boot_info: &'static mut BootInfo<'static>) -> ! {
-    // Exceptions must be initialized first
-    hal::services::exceptions::init();
+hal::entry!(kernel_main);
 
-    hal::services::mmu::init().expect("MMU init failed");
+fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
+    // Exceptions must be initialized first
+    hal::runtime::fault::init();
+
+    hal::mem::mmu::init().expect("MMU init failed");
 
     let hardware = boot_info.hardware.as_ref();
 
     // Map the firmware framebuffer first, so a fault can still be reported on screen
     if let Some(fb) = boot_info.framebuffer {
         let window = PhysRange::new(PhysAddr::new(fb.base()), fb.size());
-        if hal::services::mmu::map_normal_nc(window).is_ok() {
-            hal::services::exceptions::set_fault_framebuffer(fb);
+        if hal::mem::mmu::map_normal_nc(window).is_ok() {
+            hal::runtime::fault::set_framebuffer(fb);
         }
     }
 
@@ -80,7 +82,7 @@ pub fn rust_main(boot_info: &'static mut BootInfo<'static>) -> ! {
     let mut reserved = [PhysRange::EMPTY; 2];
     let mut reserved_count = 0;
 
-    let kernel_image = hal::services::mmu::kernel_image_range();
+    let kernel_image = hal::mem::mmu::kernel_image_range();
     if !kernel_image.is_empty() {
         reserved[reserved_count] = kernel_image;
         reserved_count += 1;
@@ -90,7 +92,7 @@ pub fn rust_main(boot_info: &'static mut BootInfo<'static>) -> ! {
         reserved_count += 1;
     }
 
-    hal::services::pmm::init(boot_info.memory_regions.as_slice(), &reserved[..reserved_count]).expect("Physical memory manager init failed");
+    hal::mem::pmm::init(boot_info.memory_regions.as_slice(), &reserved[..reserved_count]).expect("Physical memory manager init failed");
 
     let hardware_init = hardware.map(|hardware| hardware.init());
 
@@ -98,16 +100,16 @@ pub fn rust_main(boot_info: &'static mut BootInfo<'static>) -> ! {
     // the interrupt controller, clocks, power domains and displays alike. The
     // call is the same on every architecture.
     let device_report = match (hardware, &hardware_init) {
-        (Some(hardware), Some(Ok(()))) => Some(hal::services::device::init(hardware)),
+        (Some(hardware), Some(Ok(()))) => Some(hal::device::init(hardware)),
         _ => None,
     };
 
     // The kernel's output: the console serial port (the first one that was
     // bound) and the display, as text. Either may be missing; whatever is
     // there gets every message from here on.
-    let uart = hal::active_serial().map(SerialStream);
-    let display: Option<&'static dyn Framebuffer> = hal::driver_traits::framebuffer::primary_framebuffer()
-        .or_else(|| hal::services::exceptions::fault_framebuffer().map(|fb| fb as &'static dyn Framebuffer));
+    let uart = hal::device::class::serial::primary().map(SerialStream);
+    let display: Option<&'static dyn Framebuffer> = hal::device::class::framebuffer::primary()
+        .or_else(|| hal::runtime::fault::framebuffer().map(|fb| fb as &'static dyn Framebuffer));
     let screen = display.and_then(TextDisplay::new);
 
     let sinks = [
@@ -136,8 +138,8 @@ pub fn rust_main(boot_info: &'static mut BootInfo<'static>) -> ! {
 
     let memory_regions = boot_info.memory_regions.as_slice().len();
     let _ = writeln!(log, "[{}] Memory map: {} regions", if memory_regions > 0 { '+' } else { '!' }, memory_regions);
-    let _ = match hal::services::pmm::stats() {
-        Ok((free, total)) => writeln!(log, "[+] Physical memory: {} of {} frames free", free, total),
+    let _ = match hal::mem::pmm::stats() {
+        Ok(stats) => writeln!(log, "[+] Physical memory: {} of {} frames free", stats.frames_free, stats.frames_total),
         Err(err) => writeln!(log, "[!] Physical memory manager unavailable: {:?}", err),
     };
 
@@ -153,7 +155,7 @@ pub fn rust_main(boot_info: &'static mut BootInfo<'static>) -> ! {
     // The interrupt controller was bound with the rest of the devices above,
     // and the interrupt service started as soon as it was (drivers that use an
     // interrupt, like the keyboard's, needed it during their probe).
-    if hal::services::interrupts::is_ready() {
+    if hal::runtime::interrupts::is_ready() {
         let _ = writeln!(log, "[+] Interrupt controller ready");
         if DEV_IRQ_SELFTEST {
             report_selftest(&mut log, "Interrupt", irq_test::run());
@@ -174,28 +176,37 @@ pub fn rust_main(boot_info: &'static mut BootInfo<'static>) -> ! {
     }
 
     // The interrupt-driven timers
-    if hal::services::interrupts::is_ready() {
-        let _ = match hal::services::timer::init() {
-            Ok(()) => writeln!(log, "[+] Interrupt timer ready"),
-            Err(err) => writeln!(log, "[!] Interrupt timer unavailable: {:?}", err),
+    if hal::runtime::interrupts::is_ready() {
+        let timers_ready = match hal::runtime::timer::init() {
+            Ok(()) => {
+                let _ = writeln!(log, "[+] Interrupt timer ready");
+                true
+            }
+            Err(err) => {
+                let _ = writeln!(log, "[!] Interrupt timer unavailable: {err}");
+                false
+            }
         };
         cpu::irq_enable();
+        if timers_ready && DEV_TIMER_CALLBACK_SELFTEST {
+            report_selftest(&mut log, "Timer callback", timer_test::run());
+        }
     }
 
-    let _ = if hal::services::power::is_available() {
+    let _ = if hal::runtime::power::is_available() {
         writeln!(log, "[+] Power control available")
     } else {
         writeln!(log, "[!] Power control unavailable")
     };
 
     if let Some(ms) = DEV_AUTO_SHUTDOWN_MS {
-        hal::services::timer::delay_ms(ms);
-        hal::services::power::system_off();
+        hal::runtime::timer::delay_ms(ms);
+        hal::runtime::power::system_off();
     }
 
     // The shell reads from the keyboard if there is one, else from the serial
     // port.
-    let keyboard = hal::driver_traits::keyboard::primary_keyboard().map(KeyboardStream::new);
+    let keyboard = hal::device::class::keyboard::primary().map(KeyboardStream::new);
     let input: Option<&dyn InputStream> = match (&keyboard, &uart) {
         (Some(keyboard), _) => Some(keyboard),
         (None, Some(uart)) => Some(uart),

@@ -2,24 +2,49 @@
 //!
 //! The node's `method` says whether calls go through `hvc` or `smc`.
 
-#[cfg(target_arch = "aarch64")]
-use crate::aarch64::aarch64_power::{self as arch, PsciMethod};
-#[cfg(target_arch = "arm")]
-use crate::armv7::armv7_power::{self as arch, PsciMethod};
-
+use crate::arch::smccc;
 use crate::driver;
-use crate::driver_traits::driver::{Match, ProbeError};
-use crate::driver_traits::system_power::{self, SystemPower};
-use crate::services::device::Device;
-use crate::services::power::PowerError;
+use crate::device::driver::{Match, ProbeError};
+use crate::device::class::system_power::{self, SystemPower};
+use crate::device::Device;
+use crate::runtime::power::PowerError;
+
+/// PSCI `SYSTEM_OFF`, the 32-bit calling convention's function id.
+const SYSTEM_OFF: u32 = 0x8400_0008;
+
+/// The conduit PSCI calls travel over, as the device tree's `method` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PsciMethod {
+    Hvc,
+    Smc,
+}
+
+impl PsciMethod {
+    fn from_property(method: &str) -> Option<Self> {
+        match method {
+            "hvc" => Some(Self::Hvc),
+            "smc" => Some(Self::Smc),
+            _ => None,
+        }
+    }
+}
 
 struct Psci {
     method: PsciMethod,
 }
 
 impl SystemPower for Psci {
+    /// Returns only if the call did not take effect.
     fn power_off(&self) -> Result<(), PowerError> {
-        arch::system_off(self.method)
+        // SAFETY: SYSTEM_OFF takes no arguments, and the device tree says which
+        // conduit the firmware implements.
+        unsafe {
+            match self.method {
+                PsciMethod::Hvc => smccc::hvc(SYSTEM_OFF),
+                PsciMethod::Smc => smccc::smc(SYSTEM_OFF),
+            };
+        }
+        Err(PowerError::Failed)
     }
 }
 

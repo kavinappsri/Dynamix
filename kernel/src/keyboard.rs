@@ -7,8 +7,8 @@
 //! matching control code. Keys without a byte (arrows, function keys, ...) are
 //! swallowed for now.
 
-use hal::driver_traits::keyboard::{KeyCode, KeyEvent, Keyboard};
-use hal::services::sync::IrqSpinLock;
+use hal::device::class::keyboard::{KeyCode, KeyEvent, Keyboard};
+use hal::util::sync::IrqSpinLock;
 
 use crate::io::InputStream;
 

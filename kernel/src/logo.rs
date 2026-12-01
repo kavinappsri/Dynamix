@@ -1,7 +1,7 @@
 //! Kernel boot-logo presentation policy.
 
 use core::mem::size_of;
-use hal::{Framebuffer, FramebufferError};
+use hal::device::class::framebuffer::{Framebuffer, FramebufferError};
 
 const WIDTH: usize = 729;
 const HEIGHT: usize = 228;
