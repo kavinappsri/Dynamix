@@ -2,7 +2,8 @@
 //!
 //! | module        | what                                                          |
 //! |---------------|---------------------------------------------------------------|
-//! | [`cpu`]       | interrupt masking, idling, halting                            |
+//! | [`cpu`]       | interrupt masking, idling, halting, the per-CPU base register |
+//! | [`context`]   | kernel-stack switching for the scheduler                      |
 //! | [`mmu`]       | page tables; wrapped by [`crate::mem::mmu`]                   |
 //! | [`timer`]     | the free-running clock and busy-waits                         |
 //! | [`exceptions`]| installs the exception vectors / IDT                         |
@@ -25,7 +26,7 @@ use armv7 as current;
 #[cfg(target_arch = "x86_64")]
 use x86_64 as current;
 
-pub use current::{cpu, exceptions, fault, mmu, timer};
+pub use current::{context, cpu, exceptions, fault, mmu, timer};
 
 #[cfg(target_arch = "x86_64")]
 pub use current::port;

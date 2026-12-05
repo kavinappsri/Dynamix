@@ -15,3 +15,4 @@ pub mod timer;
 mod entry;
 mod gdt;
 mod handoff;
+pub mod context;

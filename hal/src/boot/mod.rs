@@ -1,10 +1,4 @@
-//! The HAL half of the boot path: what happens between the first instruction
-//! and the kernel's entry point.
-//!
-//! Each platform builds a [`BootInfo`] its own way (`fdt` here for
-//! aarch64/armv7, `arch::x86_64::entry` for x86_64) and ends in
-//! [`enter_kernel`], so the kernel sees the same entry point everywhere. The
-//! kernel names it with [`entry!`](crate::entry).
+//! The HAL half of the boot path
 
 #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
 mod fdt;

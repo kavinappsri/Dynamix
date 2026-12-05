@@ -6,5 +6,6 @@ pub mod fault;
 pub mod mmu;
 pub mod smccc;
 pub mod timer;
+pub mod context;
 
 core::arch::global_asm!(include_str!("boot.s"));

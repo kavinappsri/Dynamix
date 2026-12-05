@@ -1,16 +1,4 @@
-//! The device model: what the firmware says is in the machine, and which
-//! driver took it.
-//!
-//! [`init`] reads the firmware description once, makes a [`Device`] for each
-//! thing it describes, and probes drivers against them (see [`probe`]).
-//!
-//! Devices are firmware-neutral only where they truly are: a name, a list of
-//! ids, and the register windows and interrupt lines they use. Anything else
-//! is firmware specific and stays that way. A driver that needs a device tree
-//! property asks for [`Device::fdt`], one that needs an ACPI method asks for
-//! [`Device::acpi`], and both are `None` when the device came from the other
-//! kind of firmware.
-
+//! The device model
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;

@@ -1,10 +1,5 @@
 //! The interrupt service
 //!
-//! ### Interrupt handling
-//! A handler is a closure, `Fn(Irq) -> IrqStatus`, that owns (or borrows
-//! `'static`) whatever it needs. Multiple handlers can share one line; all of
-//! them are called when the interrupt fires.
-//!
 //! Handlers run with interrupts masked on their core, so they have to be
 //! short and non-blocking. Allocating is possible (the heap masks interrupts
 //! too) but not a good idea. A handler may run on any core at the same time as
@@ -20,6 +15,7 @@ pub use crate::device::class::interrupt_controller::{
 use crate::device::driver::ProbeError;
 use crate::device::class::interrupt_controller;
 use crate::device::Device;
+use crate::runtime::sched;
 use crate::util::sync::{IrqSpinLock, StaticCell};
 
 /// The controller selected by [`init`]. Fixed from then on, even if more
@@ -334,6 +330,15 @@ pub fn dispatch(irq: Irq) -> Option<IrqStatus> {
 /// controller identifies the interrupt itself (the GIC), in which case this
 /// drains every pending interrupt before returning.
 pub fn handle_interrupt(cpu_vector: Option<u32>) {
+    let entered = sched::irq_enter();
+    dispatch_pending(cpu_vector);
+    // After the controller has been told the interrupt is over: this is where
+    // the scheduler may switch to another task. The interrupted one resumes
+    // here later and returns from the interrupt as usual.
+    sched::irq_exit(entered);
+}
+
+fn dispatch_pending(cpu_vector: Option<u32>) {
     let Some(controller) = active_controller() else { return };
 
     loop {

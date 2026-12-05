@@ -12,3 +12,4 @@ debug = true
 
 [profile.release]
 panic = "abort"
+lto = "thin"

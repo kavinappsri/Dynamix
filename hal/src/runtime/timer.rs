@@ -234,7 +234,7 @@ impl Table {
     }
 
     /// Puts a periodic timer's callback back after it ran. Returns it if the
-    /// timer was cancelled meanwhile, for the caller to drop outside the lock.
+    /// timer was canceled meanwhile, for the caller to drop outside the lock.
     fn give_back(&mut self, expired: Expired) -> Option<Callback> {
         let entry = &mut self.entries[expired.slot];
         if entry.active && entry.generation == expired.generation {
@@ -397,11 +397,20 @@ pub fn stats() -> TimerStats {
     }
 }
 
-/// Halts the core for at least `duration`.
+/// Sleeps for at least `duration`. A task is put to sleep and the CPU runs
+/// something else meanwhile; where that is not possible (the scheduler is not
+/// running, or this is an interrupt handler or masked code) the core is halted
+/// instead.
 pub fn sleep(duration: Duration) {
     if duration.is_zero() {
         return;
     }
+    // A task sleeps properly: the CPU runs other tasks (or idles) meanwhile.
+    if crate::runtime::sched::sleep(duration) {
+        return;
+    }
+    // Before the scheduler runs, or where blocking is not allowed (an
+    // interrupt handler, masked interrupts): halt the core until the time is up.
     if !is_ready() || !cpu::irqs_enabled() {
         busy_wait(duration);
         return;

@@ -56,7 +56,7 @@ impl Display for Hex {
     }
 }
 
-/// What kind of death this is; decides the fallback framebuffer colour.
+/// What kind of death this is; decides the fallback framebuffer color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FaultClass {
     /// A CPU exception (data abort, page fault, undefined instruction, ...).
@@ -155,6 +155,10 @@ pub fn print(report: &FaultReport<'_>) {
     let mut out = Out;
     let _ = writeln!(out, "\n=== DYNAMIX FAULT: {} ===", report.kind);
     let _ = writeln!(out, "cause : {}", report.cause);
+    // The task the fault happened in; prints nothing before the scheduler is up.
+    let _ = write!(out, "task  : ");
+    let _ = crate::runtime::sched::describe_current(&mut out);
+    let _ = writeln!(out);
     if let Some(pc) = report.pc {
         let _ = writeln!(out, "pc    : {}", Hex(pc));
     }
@@ -230,8 +234,8 @@ pub(crate) fn walk_frame_chain(out: &mut dyn Write, report: &FaultReport<'_>, mu
     }
 }
 
-/// The colour fallback for machines with no serial: the whole framebuffer in
-/// the class colour, and eight squares (most significant bit first) showing
+/// The color fallback for machines with no serial: the whole framebuffer in
+/// the class color, and eight squares (most significant bit first) showing
 /// `code`, white for 1 and black for 0.
 fn paint(class: FaultClass, code: u8) {
     const WHITE: u32 = 0x00_FF_FF_FF;

@@ -1,4 +1,4 @@
-//! 32-bit Arm CPU control: interrupt masking and idling.
+//! 32-bit Arm CPU control: interrupt masking, idling and the per-CPU base register.
 
 use core::arch::asm;
 
@@ -7,6 +7,7 @@ const CPSR_I: usize = 1 << 7;
 
 /// Masks interrupts and idles this core forever.
 pub fn hlt_frvr() -> ! {
+    irq_disable();
     loop {
         // SAFETY: only idles the core until the next event.
         unsafe { asm!("wfe", options(nomem, nostack)) };
@@ -69,4 +70,26 @@ pub fn irq_enable_and_wait() {
 pub fn wait_for_interrupt() {
     // SAFETY: idles the core only.
     unsafe { asm!("wfi", options(nomem, nostack)) };
+}
+
+/// Makes `base` this core's per-CPU block (kept in `TPIDRPRW`, the register
+/// only privileged code can access).
+///
+/// # Safety
+/// `base` must stay valid for as long as this core runs, and nothing else may
+/// use `TPIDRPRW`.
+pub unsafe fn set_percpu_base(base: usize) {
+    // SAFETY: writes a register nothing else in the kernel uses.
+    unsafe { asm!("mcr p15, 0, {}, c13, c0, 4", in(reg) base, options(nomem, nostack, preserves_flags)) };
+}
+
+/// The value passed to [`set_percpu_base`] on this core.
+///
+/// Not `pure`: a context switch can move the caller to another core.
+#[inline]
+pub fn percpu_base() -> usize {
+    let base: usize;
+    // SAFETY: reads a register only `set_percpu_base` writes.
+    unsafe { asm!("mrc p15, 0, {}, c13, c0, 4", out(reg) base, options(nostack, preserves_flags)) };
+    base
 }

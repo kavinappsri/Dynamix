@@ -11,7 +11,8 @@ use alloc::boxed::Box;
 use core::alloc::Layout;
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::time::Duration;
 
 use crate::runtime::klog::{Source, Level, self};
 use crate::mem::addr::{PhysAddr, PhysRange};
@@ -20,6 +21,7 @@ use crate::runtime::interrupts::{self, Irq, IrqConfig, IrqHandle, IrqStatus, Pol
 use crate::util::mmio::Mmio;
 use crate::mem::mmu::{self, MmuError};
 use crate::util::sync::IrqSpinLock;
+use crate::runtime::sched::{self, WaitQueue};
 use crate::runtime::{timer, work};
 use super::io::{self, PciError, PciLocation, Width};
 
@@ -444,8 +446,14 @@ pub unsafe extern "C" fn AcpiOsWritePciConfiguration(pci_id: *const AcpiPciId, r
 /// `flags`. The state is kept in the lock instead and `flags` returned as 0;
 /// the result is the same as long as locks are released in the order they
 /// were taken, which ACPICA does.
+///
+/// Masked interrupts also keep the scheduler from switching away from the
+/// holder, so a lock held by another *task* on this CPU cannot be observed:
+/// finding it taken by this CPU means this very context took it already (a
+/// bug that would deadlock). Another CPU holding it is normal; wait.
 struct OslLock {
-    held: AtomicBool,
+    /// The CPU holding the lock, plus one; 0 when free.
+    owner: AtomicU32,
     saved: UnsafeCell<Option<IrqState>>,
 }
 
@@ -457,7 +465,7 @@ pub unsafe extern "C" fn AcpiOsCreateLock(out_handle: *mut *mut c_void) -> AcpiS
     if out_handle.is_null() {
         return AE_BAD_PARAMETER;
     }
-    let lock = Box::new(OslLock { held: AtomicBool::new(false), saved: UnsafeCell::new(None) });
+    let lock = Box::new(OslLock { owner: AtomicU32::new(0), saved: UnsafeCell::new(None) });
     // SAFETY: checked non-null.
     unsafe { out_handle.write(Box::into_raw(lock) as *mut c_void) };
     AE_OK
@@ -482,10 +490,14 @@ pub unsafe extern "C" fn AcpiOsAcquireLock(handle: *mut c_void) -> u64 {
     // SAFETY: `handle` came from `AcpiOsCreateLock`.
     let lock = unsafe { &*(handle as *const OslLock) };
     let state = cpu::irq_save();
-    // One core, interrupts masked: nobody else can hold it, so a held lock
-    // means this very context took it already.
-    if lock.held.swap(true, Ordering::Acquire) {
-        panic!("ACPICA lock acquired recursively (single core, would deadlock)");
+    // Interrupts are masked, so this CPU number cannot change under us.
+    let me = sched::cpu_id() as u32 + 1;
+    loop {
+        match lock.owner.compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(owner) if owner == me => panic!("ACPICA lock acquired recursively (would deadlock)"),
+            Err(_) => core::hint::spin_loop(),
+        }
     }
     // SAFETY: only the holder touches `saved`, and we hold the lock.
     unsafe { *lock.saved.get() = Some(state) };
@@ -501,7 +513,7 @@ pub unsafe extern "C" fn AcpiOsReleaseLock(handle: *mut c_void, _flags: u64) {
     let lock = unsafe { &*(handle as *const OslLock) };
     // SAFETY: the caller holds the lock.
     let state = unsafe { (*lock.saved.get()).take() };
-    lock.held.store(false, Ordering::Release);
+    lock.owner.store(0, Ordering::Release);
     if let Some(state) = state {
         cpu::irq_restore(state);
     }
@@ -513,6 +525,8 @@ pub unsafe extern "C" fn AcpiOsReleaseLock(handle: *mut c_void, _flags: u64) {
 struct OslSemaphore {
     units: AtomicU32,
     max: u32,
+    /// Tasks waiting for units; woken by every signal.
+    waiters: WaitQueue,
 }
 
 /// # Safety
@@ -523,7 +537,7 @@ pub unsafe extern "C" fn AcpiOsCreateSemaphore(max_units: u32, initial_units: u3
     if out_handle.is_null() || initial_units > max_units {
         return AE_BAD_PARAMETER;
     }
-    let semaphore = Box::new(OslSemaphore { units: AtomicU32::new(initial_units), max: max_units });
+    let semaphore = Box::new(OslSemaphore { units: AtomicU32::new(initial_units), max: max_units, waiters: WaitQueue::new() });
     // SAFETY: checked non-null.
     unsafe { out_handle.write(Box::into_raw(semaphore) as *mut c_void) };
     AE_OK
@@ -571,6 +585,17 @@ pub unsafe extern "C" fn AcpiOsWaitSemaphore(handle: *mut c_void, units: u32, ti
     }
 
     let forever = timeout_ms == ACPI_WAIT_FOREVER;
+
+    // A task sleeps until a signal, or the timeout. This is what lets one
+    // task wait for another to release an ACPICA mutex.
+    if sched::can_block() {
+        let timeout = (!forever).then(|| Duration::from_millis(u64::from(timeout_ms)));
+        return if semaphore.waiters.wait_until_timeout(timeout, try_take) { AE_OK } else { AE_TIME };
+    }
+
+    // Nobody can sleep here: before the scheduler runs, or in an interrupt
+    // handler, or with interrupts masked. Poll, which only ends if an
+    // interrupt (or another CPU) signals in the meantime.
     let limit_ns = if forever { FOREVER_PANIC_NS } else { u64::from(timeout_ms) * 1_000_000 };
     let start = timer::now_ns();
     loop {
@@ -580,7 +605,7 @@ pub unsafe extern "C" fn AcpiOsWaitSemaphore(handle: *mut c_void, units: u32, ti
         }
         if timer::now_ns().wrapping_sub(start) >= limit_ns {
             if forever {
-                panic!("ACPICA semaphore wait cannot finish: no thread exists that could signal it");
+                panic!("ACPICA semaphore wait cannot finish: nothing that could signal it can run");
             }
             return AE_TIME;
         }
@@ -604,7 +629,12 @@ pub unsafe extern "C" fn AcpiOsSignalSemaphore(handle: *mut c_void, units: u32) 
             _ => return AE_LIMIT,
         };
         match semaphore.units.compare_exchange_weak(available, total, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => return AE_OK,
+            Ok(_) => {
+                // All of them, not one: a waiter may want several units, and
+                // one that wants more than is free just goes back to sleep.
+                semaphore.waiters.notify_all();
+                return AE_OK;
+            }
             Err(now) => available = now,
         }
     }
@@ -612,13 +642,17 @@ pub unsafe extern "C" fn AcpiOsSignalSemaphore(handle: *mut c_void, units: u32) 
 
 // -------------------------------- Threads and deferred work --------------------------------
 
-/// There is one execution context. ACPICA needs a nonzero id.
+/// The running task's id. ACPICA needs a nonzero id that is stable for a
+/// thread and differs between threads (it keys mutex ownership and deadlock
+/// checks on it). The boot context is task 1, so the answer does not change
+/// when the scheduler comes up. In an interrupt handler this is the task that
+/// was interrupted, as it is on other kernels.
 #[unsafe(no_mangle)]
 pub extern "C" fn AcpiOsGetThreadId() -> u64 {
-    1
+    sched::current_id().map_or(1, sched::TaskId::as_u64)
 }
 
-/// Queues `function` to run from the kernel's main loop. Callable from
+/// Queues `function` to run on the work queue's worker task. Callable from
 /// interrupt handlers; ACPICA does exactly that for GPEs.
 #[unsafe(no_mangle)]
 pub extern "C" fn AcpiOsExecute(_kind: u32, function: Option<OsdExecCallback>, context: *mut c_void) -> AcpiStatus {
@@ -637,21 +671,21 @@ pub extern "C" fn AcpiOsExecute(_kind: u32, function: Option<OsdExecCallback>, c
     }
 }
 
-/// Runs queued work until none is left, including work that work queues.
+/// Waits until the work queue has nothing queued or running.
 #[unsafe(no_mangle)]
 pub extern "C" fn AcpiOsWaitEventsComplete() {
-    while work::pending() > 0 {
-        work::run_pending();
-    }
+    work::wait_idle();
 }
 
 // -------------------------------- Time --------------------------------
 
-/// Busy-waits. Does not run queued work: AML may be what called us, and
-/// running more AML from in here would re-enter the interpreter.
+/// Sleeps. ACPICA lets go of its AML interpreter around this call, so other
+/// tasks (the work queue's worker, say) can run AML meanwhile; the CPU runs
+/// them or idles instead of spinning. Where the caller cannot sleep (before
+/// the scheduler runs, with interrupts masked) it waits without scheduling.
 #[unsafe(no_mangle)]
 pub extern "C" fn AcpiOsSleep(milliseconds: u64) {
-    timer::delay_ms(milliseconds);
+    timer::sleep(Duration::from_millis(milliseconds));
 }
 
 #[unsafe(no_mangle)]

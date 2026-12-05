@@ -31,9 +31,14 @@ pub fn run(console: &mut Console, display: Option<&dyn Framebuffer>) -> ! {
     let mut input_buffer = String::new();
 
     loop {
-        // Deferred work (interrupt bottom halves) runs here, between commands.
-        // `read_line` below blocks, so nothing runs while a prompt is waiting.
-        hal::runtime::work::run_pending();
+        // Deferred work (interrupt bottom halves) runs on the work queue's
+        // worker task, beside this one; nothing to do for it here.
+        //
+        // Without a running scheduler (no timer to drive it) there is no
+        // worker, and the queue is run here, between commands, as before.
+        if !hal::runtime::sched::is_running() {
+            hal::runtime::work::run_pending();
+        }
 
         // Cleared at the top, not the bottom: the usage branches below
         // `continue`, and a stale half-typed line must not leak into the next one.
@@ -121,6 +126,9 @@ pub fn run(console: &mut Console, display: Option<&dyn Framebuffer>) -> ! {
                     }
                     "work" => {
                         let _ = writeln!(console, "{:#?}", hal::runtime::work::stats());
+                    }
+                    "sched" => {
+                        let _ = writeln!(console, "{:#?}", hal::runtime::sched::stats());
                     }
                     "timer" => {
                         let _ = writeln!(console, "{:#?}", hal::runtime::timer::stats());

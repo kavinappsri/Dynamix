@@ -31,7 +31,7 @@ use hal::device::class::framebuffer::Framebuffer;
 use hal::mem::addr::{PhysAddr, PhysRange};
 use hal::firmware::boot_info::BootInfo;
 use hal::arch::cpu;
-use selftest::{heap_test, irq_test, time_test, timer_test, work_test};
+use selftest::{heap_test, irq_test, sched_test, time_test, timer_test, work_test};
 
 use crate::io::{Broadcast, InputStream, OutputStream, SerialStream, StreamWriter};
 use crate::keyboard::KeyboardStream;
@@ -50,6 +50,7 @@ const DEV_IRQ_SELFTEST: bool = true;
 const DEV_TIME_SELFTEST: bool = true;
 const DEV_TIMER_CALLBACK_SELFTEST: bool = true;
 const DEV_WORK_SELFTEST: bool = true;
+const DEV_SCHED_SELFTEST: bool = true;
 
 /// Prints a self-test verdict.
 fn report_selftest<E: core::fmt::Display>(log: &mut impl Write, name: &str, outcome: Result<(), E>) {
@@ -93,6 +94,9 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
     }
 
     hal::mem::pmm::init(boot_info.memory_regions.as_slice(), &reserved[..reserved_count]).expect("Physical memory manager init failed");
+
+    hal::runtime::sched::init().expect("Scheduler init failed");
+    hal::runtime::work::start_worker().expect("Work queue worker failed to start");
 
     let hardware_init = hardware.map(|hardware| hardware.init());
 
@@ -190,6 +194,24 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
         cpu::irq_enable();
         if timers_ready && DEV_TIMER_CALLBACK_SELFTEST {
             report_selftest(&mut log, "Timer callback", timer_test::run());
+        }
+
+        // From here tasks are preempted: the worker runs beside the shell.
+        // Without the timer there is no tick, and the worker would only get
+        // the CPU when the main thread blocks, so it is not started at all.
+        if timers_ready {
+            match hal::runtime::sched::start() {
+                Ok(()) => {
+                    let _ = writeln!(log, "[+] Scheduler running");
+                    if DEV_SCHED_SELFTEST {
+                        let outcome = sched_test::run();
+                        report_selftest(&mut log, "Scheduler", outcome);
+                    }
+                }
+                Err(err) => {
+                    let _ = writeln!(log, "[!] Scheduler not started: {err}");
+                }
+            }
         }
     }
 
