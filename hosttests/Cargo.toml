@@ -1,0 +1,28 @@
+[package]
+name = "dynamix-hosttests"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[lib]
+test = false
+bench = false
+
+[features]
+host-tests = []
+
+[[test]]
+name = "addr"
+required-features = ["host-tests"]
+
+[[test]]
+name = "dtb"
+required-features = ["host-tests"]
+
+[[test]]
+name = "sync"
+required-features = ["host-tests"]
+
+[[test]]
+name = "memory"
+required-features = ["host-tests"]

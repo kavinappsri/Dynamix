@@ -370,6 +370,21 @@ fn worker_runs_work() -> Result<(), &'static str> {
 }
 
 pub fn run() -> Result<(), &'static str> {
+    SPAWNED_RAN.store(false, Ordering::Relaxed);
+    YIELD_COUNT.store(0, Ordering::Relaxed);
+    STOP_SPINNER.store(false, Ordering::Relaxed);
+    LATE_RAN.store(false, Ordering::Relaxed);
+    WAKE_ORDER.store(0, Ordering::Relaxed);
+    READY.store(false, Ordering::Relaxed);
+    WOKEN.store(false, Ordering::Relaxed);
+    IRQ_FLAG.store(false, Ordering::Relaxed);
+    IRQ_WOKEN.store(false, Ordering::Relaxed);
+    TURN.store(0, Ordering::Relaxed);
+    STRESS_TICKETS.store(0, Ordering::Relaxed);
+    STRESS_WORK.store(0, Ordering::Relaxed);
+    WORK_TASK.store(0, Ordering::Relaxed);
+    WORK_DONE.store(0, Ordering::Relaxed);
+
     let before = sched::stats();
     if !before.started {
         return Err("the scheduler is not running");

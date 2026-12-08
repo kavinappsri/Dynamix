@@ -30,6 +30,7 @@ digest.txt
 ovmf/
 /esp/
 *.bin
+.lldbinit
 
 
 /Cargo.lock

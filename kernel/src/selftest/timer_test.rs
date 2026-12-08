@@ -114,6 +114,11 @@ fn sleeping() -> Result<(), &'static str> {
 }
 
 pub fn run() -> Result<(), &'static str> {
+    ONE_SHOT_FIRED.store(0, Ordering::Relaxed);
+    PERIODIC_FIRED.store(0, Ordering::Relaxed);
+    CANCELLED_FIRED.store(0, Ordering::Relaxed);
+    DROPPED.store(0, Ordering::Relaxed);
+
     one_shot()?;
     periodic_and_cancel()?;
     cancel_before_firing()?;

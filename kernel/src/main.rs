@@ -44,14 +44,6 @@ fn panic(info: &PanicInfo) -> ! {
     hal::runtime::fault::panic(info)
 }
 
-const DEV_AUTO_SHUTDOWN_MS: Option<u64> = None;
-const DEV_HEAP_SELFTEST: bool = true;
-const DEV_IRQ_SELFTEST: bool = true;
-const DEV_TIME_SELFTEST: bool = true;
-const DEV_TIMER_CALLBACK_SELFTEST: bool = true;
-const DEV_WORK_SELFTEST: bool = true;
-const DEV_SCHED_SELFTEST: bool = true;
-
 /// Prints a self-test verdict.
 fn report_selftest<E: core::fmt::Display>(log: &mut impl Write, name: &str, outcome: Result<(), E>) {
     let _ = match outcome {
@@ -147,12 +139,9 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
         Err(err) => writeln!(log, "[!] Physical memory manager unavailable: {:?}", err),
     };
 
-    if DEV_HEAP_SELFTEST {
-        heap_test::run(&HEAP);
-        let _ = writeln!(log, "[+] Kernel heap self-test passed: {:?}", HEAP.stats());
-    }
-
-    if DEV_TIME_SELFTEST {
+    #[cfg(feature = "selftest")]
+    {
+        report_selftest(&mut log, "Heap", heap_test::run(&HEAP));
         report_selftest(&mut log, "Timer", time_test::run());
     }
 
@@ -161,16 +150,14 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
     // interrupt, like the keyboard's, needed it during their probe).
     if hal::runtime::interrupts::is_ready() {
         let _ = writeln!(log, "[+] Interrupt controller ready");
-        if DEV_IRQ_SELFTEST {
-            report_selftest(&mut log, "Interrupt", irq_test::run());
-        }
+        #[cfg(feature = "selftest")]
+        report_selftest(&mut log, "Interrupt", irq_test::run());
     } else {
         let _ = writeln!(log, "[!] No interrupt controller");
     }
 
-    if DEV_WORK_SELFTEST {
-        report_selftest(&mut log, "Work queue", work_test::run());
-    }
+    #[cfg(feature = "selftest")]
+    report_selftest(&mut log, "Work queue", work_test::run());
 
     #[allow(clippy::collapsible_if)] //false positive
     if let Some(hardware) = hardware {
@@ -192,21 +179,19 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
             }
         };
         cpu::irq_enable();
-        if timers_ready && DEV_TIMER_CALLBACK_SELFTEST {
+
+        #[cfg(feature = "selftest")]
+        if timers_ready {
             report_selftest(&mut log, "Timer callback", timer_test::run());
         }
 
-        // From here tasks are preempted: the worker runs beside the shell.
-        // Without the timer there is no tick, and the worker would only get
-        // the CPU when the main thread blocks, so it is not started at all.
+        // From here tasks are preempted
         if timers_ready {
             match hal::runtime::sched::start() {
                 Ok(()) => {
                     let _ = writeln!(log, "[+] Scheduler running");
-                    if DEV_SCHED_SELFTEST {
-                        let outcome = sched_test::run();
-                        report_selftest(&mut log, "Scheduler", outcome);
-                    }
+                    #[cfg(feature = "selftest")]
+                    report_selftest(&mut log, "Scheduler", sched_test::run());
                 }
                 Err(err) => {
                     let _ = writeln!(log, "[!] Scheduler not started: {err}");
@@ -221,13 +206,7 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
         writeln!(log, "[!] Power control unavailable")
     };
 
-    if let Some(ms) = DEV_AUTO_SHUTDOWN_MS {
-        hal::runtime::timer::delay_ms(ms);
-        hal::runtime::power::system_off();
-    }
 
-    // The shell reads from the keyboard if there is one, else from the serial
-    // port.
     let keyboard = hal::device::class::keyboard::primary().map(KeyboardStream::new);
     let input: Option<&dyn InputStream> = match (&keyboard, &uart) {
         (Some(keyboard), _) => Some(keyboard),

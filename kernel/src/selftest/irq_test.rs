@@ -57,6 +57,11 @@ fn raise_and_wait(irq: Irq, counter: &AtomicU32, expected: u32) -> Result<(), &'
 }
 
 pub fn run() -> Result<(), &'static str> {
+    A_CALLS.store(0, Ordering::Release);
+    B_CALLS.store(0, Ordering::Release);
+    BAD_TAG.store(0, Ordering::Release);
+    DROPPED.store(0, Ordering::Relaxed);
+
     let irq = interrupts::software_irq(0).ok_or("controller has no software interrupts")?;
 
     // `a` owns a value that counts its own drop: unregistering must drop the

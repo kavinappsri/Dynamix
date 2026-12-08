@@ -157,6 +157,13 @@ fn from_interrupt() -> Result<(), &'static str> {
 }
 
 pub fn run() -> Result<(), &'static str> {
+    LOG.store(0, Ordering::Relaxed);
+    CHAINED.store(0, Ordering::Relaxed);
+    IRQ_WORK_RAN.store(0, Ordering::Relaxed);
+    IRQ_WORK_CTX.store(0, Ordering::Relaxed);
+    IRQ_CALLS.store(0, Ordering::Relaxed);
+    IRQ_SUBMIT_OK.store(0, Ordering::Relaxed);
+
     fifo_and_context()?;
     submit_from_item()?;
     full_queue()?;

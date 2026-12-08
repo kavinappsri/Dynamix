@@ -2,6 +2,12 @@
 members = [
     "acpica-sys",
     "hal",
+    "kernel",
+    "hosttests"
+]
+default-members = [
+    "acpica-sys",
+    "hal",
     "kernel"
 ]
 resolver = "2"

@@ -9,6 +9,10 @@ bench = false
 name = "dynamix_kernel"
 path = "src/main.rs"
 
+[features]
+
+selftest = []
+
 
 [dependencies]
 [target.'cfg(any(target_arch = "aarch64", target_arch = "arm"))'.dependencies]
