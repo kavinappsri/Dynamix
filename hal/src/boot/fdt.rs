@@ -3,8 +3,6 @@
 use crate::firmware::boot_info::{BootInfo, HardwareDescription, RegionList};
 use crate::firmware::dtb::Dtb;
 
-/// Called by the assembly boot stub with the bootloader's DTB pointer, once
-/// the MMU is on and the CPU is running in the higher half.
 #[unsafe(no_mangle)]
 pub extern "C" fn fdt_entry(dtb_ptr: usize) -> ! {
     // SAFETY: the bootloader passed a pointer to a DTB it placed in RAM.

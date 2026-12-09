@@ -1,4 +1,4 @@
-//! Interrupt Controller interface
+//! Interrupt controller interface.
 
 use crate::util::error::impl_error;
 use alloc::boxed::Box;
@@ -6,8 +6,6 @@ use alloc::boxed::Box;
 use crate::device::Device;
 use crate::util::registry::{Class, Entry, Iter};
 
-/// The controller the interrupt service chose to use.
-/// Every interrupt controller that was bound.
 static CONTROLLERS: Class<dyn InterruptController> = Class::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -33,14 +31,14 @@ pub enum Trigger {
     Level,
 }
 
-/// Which signal level (or edge direction) counts as asserted.
+/// Signal level or edge direction that asserts the interrupt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Polarity {
     ActiveHigh,
     ActiveLow,
 }
 
-/// An interrupt line of a device, with how it is signalled.
+/// An interrupt line and its signalling mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IrqSpec {
     pub irq: Irq,
@@ -48,13 +46,11 @@ pub struct IrqSpec {
     pub polarity: Polarity,
 }
 
-/// An interrupt the controller has handed to the CPU, to be given back to
-/// [`InterruptController::end_of_interrupt`] once it has been serviced.
+/// An interrupt claimed by the controller, to be completed after service.
 #[derive(Clone, Copy, Debug)]
 pub struct Claim {
     pub irq: Irq,
-    /// Controller-private acknowledge value (the GIC needs its full IAR
-    /// value, source CPU included, to signal end of interrupt).
+    /// Controller-private acknowledge value, needed to complete the interrupt.
     pub raw: u32,
 }
 
@@ -89,7 +85,7 @@ impl_error!(IrqError {
     Self::InitFailed => "the interrupt controller did not respond",
 });
 
-/// How a legacy (ISA) interrupt line is actually wired on this machine.
+/// How a legacy ISA line is wired on this machine.
 #[derive(Clone, Copy, Debug)]
 pub struct IrqConfig {
     pub irq: Irq,
@@ -102,9 +98,7 @@ pub trait InterruptController: Sync {
     /// One past the highest interrupt number this controller handles.
     fn irq_count(&self) -> u32;
 
-    /// Brings up this controller's per-core part on the calling core. Called
-    /// once on the boot core by [`crate::runtime::interrupts::init`], and
-    /// by every secondary core as it starts.
+    /// Initializes this core's controller state.
     fn init_this_cpu(&self) -> Result<(), IrqError>;
 
     /// Unmasks `irq` at the controller.
@@ -116,60 +110,49 @@ pub trait InterruptController: Sync {
     /// Sets how `irq` is signalled. Call before enabling it.
     fn configure(&self, irq: Irq, trigger: Trigger, polarity: Polarity) -> Result<(), IrqError>;
 
-    /// Decodes one interrupt specifier as a device tree writes it (the cells
-    /// of one `interrupts` entry, whose length is this controller's
-    /// `#interrupt-cells`). Only the controller knows the format, which is why
-    /// this is its job. Controllers that no device tree device can name
-    /// (the x86 APIC) leave it unsupported.
+    /// Decodes an `interrupts` entry using this controller's cell format.
+    /// Controllers not named by device-tree nodes may leave this unsupported.
     fn translate(&self, _cells: &[u32]) -> Result<IrqSpec, IrqError> {
         Err(IrqError::Unsupported)
     }
 
-    /// How legacy ISA line `line` (0..16) is wired, after any firmware
-    /// overrides. Only the x86 APIC has ISA interrupts; everything else says
-    /// there are none.
+    /// Returns the wiring of ISA line `line` after firmware overrides.
     fn isa_irq(&self, _line: u8) -> Option<IrqConfig> {
         None
     }
 
-    /// Routes `irq` to `cpu`. Controllers that cannot route return
-    /// [`IrqError::Unsupported`].
+    /// Routes `irq` to `cpu`, if supported.
     fn set_affinity(&self, _irq: Irq, _cpu: CpuId) -> Result<(), IrqError> {
         Err(IrqError::Unsupported)
     }
 
-    /// Acknowledges the interrupt that is being delivered to the calling
-    /// core. `None` means nothing is pending (a spurious interrupt) and no
-    /// end-of-interrupt must follow.
+    /// Acknowledges the interrupt delivered to this core. `None` means
+    /// spurious; do not send an end-of-interrupt.
     ///
-    /// `cpu_vector` is the vector the CPU reported, for architectures where
-    /// the core rather than the controller names the interrupt
-    /// It is `None` where the controller has an acknowledge
-    /// register (the GIC).
+    /// `cpu_vector` is set when the CPU, rather than the controller, reports the vector.
     fn acknowledge(&self, cpu_vector: Option<u32>) -> Option<Claim>;
 
     /// Tells the controller the interrupt in `claim` has been serviced.
     fn end_of_interrupt(&self, claim: Claim);
 
-    /// The interrupt number of software-triggered line `n` (SGI `n` on the
-    /// GIC, a reserved self-IPI vector on x86), if there is one.
+    /// Returns the interrupt number for software-triggered line `n`, if available.
     fn software_irq(&self, n: u8) -> Option<Irq>;
 
     /// Triggers the software interrupt `irq` on the calling core.
     fn raise_self(&self, irq: Irq) -> Result<(), IrqError>;
 }
 
-/// Every interrupt controller that was bound, in the order they were bound.
+/// Bound interrupt controllers, in registration order.
 pub fn iter() -> Iter<Entry<dyn InterruptController>> {
     CONTROLLERS.iter()
 }
 
-/// The interrupt controller the kernel should use: the first bound.
+/// The first bound interrupt controller.
 pub fn primary() -> Option<&'static dyn InterruptController> {
     CONTROLLERS.primary()
 }
 
-/// Called by a driver's probe to hand over the controller it started on `device`.
+/// Registers the controller started on `device` by a driver's probe.
 pub fn register(
     device: &'static Device,
     controller: impl InterruptController + 'static,
@@ -179,8 +162,7 @@ pub fn register(
     controller
 }
 
-/// Like [`register`], for a controller that already lives in a static because
-/// architecture code reaches it directly too (the x86 APIC).
+/// Registers a controller already stored statically and used by architecture code.
 pub fn register_static(device: &'static Device, controller: &'static dyn InterruptController) {
     CONTROLLERS.register(device, controller);
 }

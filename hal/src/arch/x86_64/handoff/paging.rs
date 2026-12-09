@@ -1,4 +1,4 @@
-//! Boot-time page tables and the jump into the higher half.
+//! Boot-time page tables and higher-half transition.
 
 
 use core::arch::asm;
@@ -24,8 +24,7 @@ pub struct Prepared {
 /// higher-half alias of the boot stack.
 pub type HigherHalfEntry = unsafe extern "efiapi" fn() -> !;
 
-/// Physical range of the kernel image once `prepare` has run.
-/// Size in bytes of the kernel image, once it is known.
+/// Size of the kernel image, once prepared.
 pub fn image_size() -> Option<usize> {
     match IMAGE_BASE.load(Ordering::Acquire) {
         0 => None,
@@ -33,6 +32,7 @@ pub fn image_size() -> Option<usize> {
     }
 }
 
+/// Physical range of the kernel image, once prepared.
 pub fn image_range() -> Option<PhysRange> {
     match IMAGE_BASE.load(Ordering::Acquire) {
         0 => None,
@@ -42,14 +42,12 @@ pub fn image_range() -> Option<PhysRange> {
 
 /// Builds the boot tables for the image, without loading them.
 ///
-/// TODO(hardening):  Setting EFER.NXE, mapping each PE section with its
-/// own permissions and unmapping a page below the stack
+/// TODO(hardening): Set EFER.NXE, apply per-section permissions, and leave a stack guard page.
 ///
-/// Nothing here is irreversible: `CR3` is not touched yet, so the stack and
-/// framebuffer are still fine and the caller can report an error.
+/// `CR3` is unchanged, so the caller can report errors using the existing mappings.
 ///
 /// # Safety
-/// Must run once, on the kernel image as loaded by firmware.
+/// Run once on the kernel image as loaded by firmware.
 pub unsafe fn prepare() -> Result<Prepared, PagingError> {
     if mmu::root().is_some() {
         return Err(PagingError::AlreadyInstalled);
@@ -76,7 +74,7 @@ pub unsafe fn prepare() -> Result<Prepared, PagingError> {
 /// continues in `entry` on the higher-half boot stack.
 ///
 /// # Safety
-/// See function definition
+/// `prepared` must come from [`prepare`], and `entry` must be a valid higher-half entry point.
 pub unsafe fn activate(prepared: Prepared, entry: HigherHalfEntry) -> ! {
     let image = prepared.image;
     let delta = KERNEL_VIRT_BASE.wrapping_sub(image.base);

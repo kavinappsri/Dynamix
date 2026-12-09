@@ -11,14 +11,14 @@ const FDT_PROP: u32 = 3;
 const FDT_NOP: u32 = 4;
 const FDT_END: u32 = 9;
 
-/// Errors that can occur when validating or reading a DTB.
+/// DTB validation and read errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DtbError {
     /// The bootloader did not supply a DTB address.
     NullPointer,
-    /// The FDT header magic was not `0xD00D_FEED`.
+    /// Invalid FDT header magic.
     InvalidMagic,
-    /// A requested operation would address bytes outside the DTB.
+    /// Read would exceed the DTB.
     OutOfBounds,
     /// A requested node was not present in the tree.
     NodeNotFound,
@@ -31,7 +31,7 @@ impl_error!(DtbError {
     Self::NodeNotFound => "node not found in the device tree",
 });
 
-/// Root handle representing a validated Device Tree in memory.
+/// Validated view of a Device Tree in memory.
 #[derive(Debug, Clone, Copy)]
 pub struct Dtb<'a> {
     slice: &'a [u8],
@@ -40,11 +40,11 @@ pub struct Dtb<'a> {
 }
 
 impl<'a> Dtb<'a> {
-    /// Creates a DTB view from a raw physical memory pointer
+    /// Creates a DTB view from a physical memory pointer.
     ///
     /// # Safety
-    /// The caller must ensure `ptr` points to valid, accessible memory containing a DTB.
-    /// Its header's total-size field must describe a readable contiguous range.
+    /// `ptr` must point to a readable DTB whose total-size field covers a
+    /// readable contiguous range.
     ///
     /// # Errors
     /// Returns [`DtbError::NullPointer`] for a zero pointer and
@@ -75,10 +75,7 @@ impl<'a> Dtb<'a> {
         })
     }
 
-    /// Writes the RAM regions the tree describes into `out`; returns how many.
-    ///
-    /// These are the `reg` entries of the root's `memory` nodes (every entry
-    /// of every node), so it works before the heap exists.
+    /// Writes the `reg` entries of enabled root-level memory nodes into `out`.
     pub fn memory_regions(&self, out: &mut [PhysRange]) -> usize {
         let mut count = 0;
         self.walk(|walked| {
@@ -104,13 +101,12 @@ impl<'a> Dtb<'a> {
         count
     }
 
-    /// Visits every node in tree order, with what is needed to read its `reg`
-    /// the way the CPU sees it. Does not allocate.
+    /// Visits nodes in tree order with translated `reg` information. Does not allocate.
     pub fn walk(&self, mut visit: impl FnMut(&WalkedNode<'_, 'a>)) {
         let slice = self.slice;
         let mut frames = [Frame::DEFAULT; MAX_DEPTH];
         let mut depth = 0usize;
-        // Nodes nested deeper than `MAX_DEPTH`, which are not visited.
+        // Skip nodes deeper than `MAX_DEPTH`.
         let mut too_deep = 0usize;
         let mut offset = self.struct_off;
 
@@ -166,7 +162,7 @@ impl<'a> Dtb<'a> {
         }
     }
 
-    /// Returns an iterator that walks all begin-node tokens in tree order.
+    /// Iterates nodes in structure-block order.
     pub fn nodes(&self) -> NodeIterator<'a> {
         NodeIterator {
             dtb: *self,
@@ -174,7 +170,7 @@ impl<'a> Dtb<'a> {
         }
     }
 
-    /// Returns the raw device path string assigned to `alias` in the `/aliases` node.
+    /// Returns the path assigned to `alias` in `/aliases`.
     pub fn resolve_alias(&self, alias: &str) -> Option<&'a str> {
         self.nodes()
             .find(|node| node.name() == "aliases")
@@ -182,7 +178,7 @@ impl<'a> Dtb<'a> {
             .and_then(|prop| prop.as_str())
     }
 
-    /// Finds the node that matches the given `phandle`
+    /// Finds a node by phandle.
     pub fn find_phandle(&self, phandle: u32) -> Option<Node<'a>> {
         if phandle == 0 || phandle == u32::MAX {
             return None;
@@ -191,10 +187,7 @@ impl<'a> Dtb<'a> {
         self.nodes().find(|node| node.phandle() == Some(phandle))
     }
 
-    /// Finds a node by its full device tree path (`/soc/uart@9000000`).
-    ///
-    /// A component may leave out the unit address (`/soc/uart`), as the
-    /// specification allows.
+    /// Finds a node by path. Components may omit unit addresses.
     pub fn find_path(&self, path: &str) -> Option<Node<'a>> {
         let path = path.trim_end_matches('\0');
         if !path.starts_with('/') {
@@ -224,9 +217,7 @@ impl<'a> Dtb<'a> {
         found
     }
 
-    /// The node `/chosen/stdout-path` names: the device the firmware used as
-    /// its console. The value is a path or an alias, optionally followed by
-    /// `:` and serial settings, which are not our business.
+    /// Resolves `/chosen/stdout-path` (or `linux,stdout-path`) to a node.
     pub fn stdout_node(&self) -> Option<Node<'a>> {
         let chosen = self.nodes().find(|node| node.name() == "chosen")?;
         let value = chosen
@@ -237,7 +228,7 @@ impl<'a> Dtb<'a> {
         if path.starts_with('/') { self.find_path(path) } else { self.find_alias(path) }
     }
 
-    /// Finds node by alias
+    /// Finds a node by alias.
     pub fn find_alias(&self, alias: &str) -> Option<Node<'a>> {
         let path = self.resolve_alias(alias)?;
         self.find_path(path)
@@ -268,8 +259,7 @@ impl<'a> Node<'a> {
         self.dtb
     }
 
-    /// Where the node starts in the structure block; unique per node, so two
-    /// handles are the same node exactly when their offsets are equal.
+    /// Node offset in the structure block, unique to this node.
     pub fn offset(&self) -> usize {
         self.struct_offset
     }
@@ -284,12 +274,12 @@ impl<'a> Node<'a> {
             .filter(|string| !string.is_empty())
     }
 
-    /// Returns whether one of the node's `compatible` strings is exactly `compat_str`.
+    /// Whether a `compatible` string exactly matches `compat_str`.
     pub fn is_compatible(&self, compat_str: &str) -> bool {
         self.compatible().any(|candidate| candidate == compat_str)
     }
 
-    /// Whether `status` allows the node to be used (absent means yes).
+    /// Whether `status` enables the node; absent means enabled.
     pub fn is_enabled(&self) -> bool {
         matches!(self.property("status").and_then(|prop| prop.as_str()), None | Some("okay") | Some("ok"))
     }
@@ -305,9 +295,6 @@ impl<'a> Node<'a> {
 
             let token = read_be_u32(self.dtb.slice, curr);
             curr += 4;
-
-
-            // the patterns r present for explicitness
             #[allow(clippy::wildcard_in_or_patterns)]
             match token {
                 FDT_PROP => {
@@ -328,7 +315,7 @@ impl<'a> Node<'a> {
                         });
                     }
 
-                    // Advance offset aligned to 4 bytes
+                    // Align the next token to 4 bytes.
                     curr += (len + 3) & !3;
                 }
                 FDT_NOP => {}
@@ -339,10 +326,7 @@ impl<'a> Node<'a> {
         None
     }
 
-    /// Returns the node's phandle, if it has one
-    ///
-    /// This method checks both the standard `phandle` and
-    /// the legacy `linux,phandle`. Returns result as a `u32`
+    /// Returns the standard or legacy `phandle`, if present.
     pub fn phandle(&self) -> Option<u32> {
         self.property("phandle")
             .or_else(|| self.property("linux,phandle"))
@@ -358,17 +342,17 @@ pub struct Property<'a> {
 }
 
 impl<'a> Property<'a> {
-    /// Returns the property name from the DTB string table.
+    /// Property name from the DTB string table.
     pub fn name(&self) -> &'a str {
         self.name
     }
 
-    /// Returns the raw, big-endian property bytes.
+    /// Raw, big-endian property bytes.
     pub fn value(&self) -> &'a [u8] {
         self.value
     }
 
-    /// Interprets the property value as UTF-8, removing one trailing NUL byte.
+    /// Interprets the value as UTF-8, removing one trailing NUL.
     pub fn as_str(&self) -> Option<&'a str> {
         let bytes = if self.value.ends_with(&[0]) {
             &self.value[..self.value.len() - 1]
@@ -378,7 +362,7 @@ impl<'a> Property<'a> {
         core::str::from_utf8(bytes).ok()
     }
 
-    /// Interprets the first four property bytes as a big-endian `u32`.
+    /// Reads the first four bytes as a big-endian `u32`.
     pub fn as_u32(&self) -> Option<u32> {
         if self.value.len() >= 4 {
             Some(read_be_u32(self.value, 0))
@@ -387,7 +371,7 @@ impl<'a> Property<'a> {
         }
     }
 
-    /// Interprets the first eight property bytes as a big-endian `u64`.
+    /// Reads the first eight bytes as a big-endian `u64`.
     pub fn as_u64(&self) -> Option<u64> {
         if self.value.len() >= 8 {
             let hi = read_be_u32(self.value, 0) as u64;
@@ -399,7 +383,7 @@ impl<'a> Property<'a> {
     }
 }
 
-/// Iterator that yields nodes in Flattened Device Tree structure-block order.
+/// Iterator over nodes in structure-block order.
 pub struct NodeIterator<'a> {
     dtb: Dtb<'a>,
     curr_offset: usize,
@@ -427,9 +411,9 @@ impl<'a> Iterator for NodeIterator<'a> {
                         self.curr_offset += 1;
                     }
 
-                    // Skip null terminator
+                    // Skip the NUL terminator.
                     self.curr_offset += 1;
-                    // 4-byte align
+                    // Align to 4 bytes.
                     self.curr_offset = (self.curr_offset + 3) & !3;
 
                     let raw_name = &self.dtb.slice[name_start..name_start + name_len];
@@ -458,8 +442,6 @@ impl<'a> Iterator for NodeIterator<'a> {
     }
 }
 
-// Private Helpers
-
 impl<'a> Dtb<'a> {
     fn read_string_at(&self, offset: usize) -> Option<&'a str> {
         if offset >= self.slice.len() {
@@ -486,25 +468,21 @@ fn read_be_u32(slice: &[u8], offset: usize) -> u32 {
     u32::from_be_bytes(bytes)
 }
 
-// -------------------------------- Walking --------------------------------
-
 /// Most nested levels [`Dtb::walk`] follows; deeper nodes are skipped.
 const MAX_DEPTH: usize = 24;
 
-/// What a node says about the space its children live in.
+/// Addressing and status properties inherited by child nodes.
 #[derive(Clone, Copy)]
 struct Frame<'a> {
-    /// `#address-cells` (2 if the node does not say).
+    /// `#address-cells`; defaults to 2.
     addr_cells: u32,
-    /// `#size-cells` (1 if the node does not say).
+    /// `#size-cells`; defaults to 1.
     size_cells: u32,
-    /// `ranges`: `None` if absent, which means the children's addresses are
-    /// not CPU addresses (an I2C bus, say); empty means they are the same.
+    /// `ranges`: absent means no translation; empty means identity mapping.
     ranges: Option<&'a [u8]>,
-    /// This node and every node above it are enabled.
+    /// Whether this node and its ancestors are enabled.
     enabled: bool,
-    /// The phandle in effect as `interrupt-parent`: the node's own, else the
-    /// nearest ancestor's.
+    /// This node's `interrupt-parent`, or the nearest ancestor's.
     interrupt_parent: Option<u32>,
 }
 
@@ -516,7 +494,7 @@ impl Frame<'_> {
 pub struct WalkedNode<'w, 'a> {
     node: Node<'a>,
     depth: usize,
-    /// The frames of the node and all its ancestors, the root first.
+    /// This node's and its ancestors' frames, root first.
     frames: &'w [Frame<'a>],
 }
 
@@ -525,29 +503,25 @@ impl<'a> WalkedNode<'_, 'a> {
         self.node
     }
 
-    /// How many ancestors the node has (the root has none).
+    /// Number of ancestors; the root has none.
     pub fn depth(&self) -> usize {
         self.depth
     }
 
-    /// Whether the node, and everything above it, has an enabled `status`.
+    /// Whether this node and its ancestors are enabled.
     pub fn is_enabled(&self) -> bool {
         self.frames[self.depth].enabled
     }
 
-    /// The phandle of the node's interrupt controller, if the node or an
-    /// ancestor names one with `interrupt-parent`.
+    /// Effective `interrupt-parent` phandle.
     pub fn interrupt_parent(&self) -> Option<u32> {
         self.frames[self.depth].interrupt_parent
     }
 
-    /// Calls `f(address, size)` for each `reg` entry, with `address` as the CPU
-    /// sees it (translated through the `ranges` of every bus above).
+    /// Calls `f(address, size)` for each `reg` entry, translated to a CPU address.
     ///
-    /// Returns `false`, calling `f` for nothing, if the node's `reg` is not
-    /// memory the CPU can reach: it sits on a bus without `ranges`, or uses
-    /// cell sizes this reader does not support. A node without `reg` returns
-    /// `true`.
+    /// Returns `false` if the address cannot be translated or uses unsupported
+    /// cell sizes. A node without `reg` returns `true`.
     pub fn for_each_reg(&self, mut f: impl FnMut(u64, u64)) -> bool {
         let Some(parent) = self.depth.checked_sub(1).map(|parent| &self.frames[parent]) else {
             return false;
@@ -579,7 +553,7 @@ impl<'a> WalkedNode<'_, 'a> {
         true
     }
 
-    /// Carries a bus address up through every `ranges` to a CPU address.
+    /// Translates a bus address to a CPU address through `ranges`.
     fn translate(&self, mut address: u64, size: u64) -> Option<u64> {
         for level in (1..self.depth).rev() {
             let bus = &self.frames[level];
@@ -614,7 +588,7 @@ impl<'a> WalkedNode<'_, 'a> {
     }
 }
 
-/// Reads `cells` (0, 1 or 2) big-endian words starting at word `word`.
+/// Reads 0, 1, or 2 big-endian cells starting at `word`.
 fn cells_at(bytes: &[u8], word: usize, cells: usize) -> Option<u64> {
     let read = |index: usize| -> Option<u64> {
         let at = index.checked_mul(4)?;
@@ -629,8 +603,7 @@ fn cells_at(bytes: &[u8], word: usize, cells: usize) -> Option<u64> {
     }
 }
 
-/// Whether path component `wanted` names the node called `name`. A component
-/// without a unit address matches a node with any.
+/// Whether `wanted` matches `name`; unit addresses may be omitted.
 fn path_component_matches(wanted: &str, name: &str) -> bool {
     wanted == name || (!wanted.contains('@') && name.split('@').next() == Some(wanted))
 }

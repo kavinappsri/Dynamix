@@ -1,4 +1,4 @@
-//! The firmware text console (`ConOut`), as a [`core::fmt::Write`] sink.
+//! UEFI text console implementing [`core::fmt::Write`].
 //!
 //! Only usable before `ExitBootServices`.
 

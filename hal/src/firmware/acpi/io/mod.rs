@@ -1,11 +1,6 @@
-//! The hardware access ACPI needs that only some architectures have: I/O
-//! ports, and the legacy PCI configuration mechanism built on them.
+//! Architecture-specific I/O ports and legacy PCI configuration access.
 //!
-//! ACPICA, the embedded controller and the OS layer are all compiled on every
-//! architecture. They go through this module for the parts that are x86
-//! specific, so the one architecture split is here instead of scattered
-//! through them. Where there is no port I/O the functions fail with
-//! [`Unavailable`], which ACPICA reports as `AE_NOT_IMPLEMENTED`.
+//! On architectures without port I/O, operations return [`Unavailable`].
 
 #[cfg_attr(target_arch = "x86_64", path = "x86_64.rs")]
 #[cfg_attr(not(target_arch = "x86_64"), path = "unavailable.rs")]
@@ -14,7 +9,7 @@ mod imp;
 pub use imp::{PORT_IO, pci_read_dword, pci_write_dword, port_read, port_write};
 
 use crate::util::error::impl_error;
-/// This architecture has no such access.
+/// Port I/O is unavailable on this architecture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unavailable;
 
@@ -50,11 +45,9 @@ pub struct PciLocation {
 /// Why a PCI configuration access failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PciError {
-    /// Not possible here: no port I/O, or a segment or register that needs
-    /// ECAM, which is not supported yet.
+    /// No port I/O, or access requires unsupported ECAM.
     Unsupported,
-    /// The location or register is out of range. Only the x86 mechanism
-    /// range-checks (the Arm one has no access at all yet).
+    /// Location or register is out of range.
     #[allow(dead_code)]
     BadAddress,
 }

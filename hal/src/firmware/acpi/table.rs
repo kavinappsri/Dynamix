@@ -1,5 +1,4 @@
-//! Holding an ACPI table, and reading plain structs out of its bytes.
-//!
+//! ACPI table access and POD reads.
 
 use core::marker::PhantomData;
 use core::mem::size_of;
@@ -10,13 +9,12 @@ use acpica_sys as sys;
 use super::AcpiError;
 use super::raw::check;
 
-/// Which table a [`Table`] is: its four-letter signature, NUL-terminated
-/// because that is what ACPICA wants.
+/// ACPI table signature, including the terminating NUL.
 pub(super) trait TableKind {
     const SIGNATURE: &'static [u8; 5];
 }
 
-/// A table ACPICA has mapped and verified, kept alive until dropped.
+/// ACPICA-mapped table, released when dropped.
 pub(super) struct Table<K: TableKind> {
     header: NonNull<sys::ACPI_TABLE_HEADER>,
     length: usize,
@@ -24,19 +22,16 @@ pub(super) struct Table<K: TableKind> {
 }
 
 impl<K: TableKind> Table<K> {
-    /// Looks the table up by signature. `instance` counts from 1 (only SSDTs
-    /// and a few others appear more than once).
+    /// Looks up a table by signature and 1-based `instance`.
     pub(super) fn get(instance: u32) -> Result<Self, AcpiError> {
         let mut found: *mut sys::ACPI_TABLE_HEADER = ptr::null_mut();
-        // SAFETY: the signature is NUL-terminated and ACPICA only reads it;
-        // `found` is a valid out-pointer.
+        // SAFETY: ACPICA only reads the NUL-terminated signature; `found` is a valid out-pointer.
         check(unsafe { sys::AcpiGetTable(K::SIGNATURE.as_ptr().cast_mut().cast(), instance, &mut found) })?;
         let header = NonNull::new(found).ok_or(AcpiError::NotFound)?;
 
-        // SAFETY: ACPICA mapped at least the header; it is packed, so the
-        // length is read unaligned.
+        // SAFETY: ACPICA mapped the header; its packed length is read unaligned.
         let length = unsafe { ptr::addr_of!((*header.as_ptr()).Length).read_unaligned() } as usize;
-        // From here on `Drop` gives the table back, whatever happens next.
+        // `Drop` releases the table on every exit path.
         let table = Self { header, length, _kind: PhantomData };
         if length < size_of::<sys::ACPI_TABLE_HEADER>() {
             return Err(AcpiError::BadParameter);
@@ -44,12 +39,10 @@ impl<K: TableKind> Table<K> {
         Ok(table)
     }
 
-    /// The whole table, header included.
+    /// Table bytes, including the header.
     pub(super) fn bytes(&self) -> &[u8] {
-        // SAFETY: ACPICA mapped `length` bytes (the table's own length field,
-        // checked against the header size) and keeps them mapped until
-        // `AcpiPutTable`, which only `Drop` calls. Table memory is not
-        // modified while the OS runs.
+        // SAFETY: ACPICA mapped `length` bytes and keeps them mapped until
+        // `Drop` calls `AcpiPutTable`; the table is not modified at runtime.
         unsafe { core::slice::from_raw_parts(self.header.as_ptr().cast::<u8>(), self.length) }
     }
 }
@@ -61,10 +54,10 @@ impl<K: TableKind> Drop for Table<K> {
     }
 }
 
-/// A C struct made only of integers, so every bit pattern is a valid value.
+/// Copyable C struct whose fields are integers.
 ///
 /// # Safety
-/// Implement it only for such `Copy` types.
+/// Implement only for `Copy` types where every bit pattern is valid.
 pub(super) unsafe trait Pod: Copy {}
 
 /// Copies a `T` out of `bytes` at `offset`, or `None` if it does not fit.
@@ -73,7 +66,6 @@ pub(super) fn read_pod<T: Pod>(bytes: &[u8], offset: usize) -> Option<T> {
     if end > bytes.len() {
         return None;
     }
-    // SAFETY: in bounds, any bit pattern is valid for a `Pod`, and the read
-    // is unaligned because table structs are packed.
+    // SAFETY: in bounds; all `Pod` bit patterns are valid, and the read is unaligned.
     Some(unsafe { ptr::read_unaligned(bytes.as_ptr().add(offset).cast::<T>()) })
 }

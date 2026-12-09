@@ -1,14 +1,7 @@
-//! The embedded controller (EC):
+//! Polling driver for the ACPI embedded controller.
 //!
-//! # TODO
-//!
-//! * This driver is polling only.
-//!
-//! * Burst mode (commands `0x82` / `0x83`)
-//! * `_GPE` as a package (a GPE on a GPIO block device)
-//! * A full work queue drops the event.
-//! * ECDT ports that are not plain I/O
-//! * More than one EC. Only the first `PNP0C09` is used.
+//! TODO: burst mode, GPIO `_GPE`, non-I/O ECDT ports, work-queue overflow,
+//! and support for multiple ECs.
 
 
 use alloc::string::String;
@@ -41,12 +34,10 @@ const GAS_SYSTEM_IO: u8 = 1;
 /// Handler function codes (`ACPI_READ`, `ACPI_WRITE`); the low bit tells them apart.
 const FUNCTION_WRITE: u32 = 1;
 
-// Status register bits.
 const STATUS_OBF: u8 = 0x01;
 const STATUS_IBF: u8 = 0x02;
 const STATUS_SCI_EVT: u8 = 0x20;
 
-// Commands.
 const COMMAND_READ: u8 = 0x80;
 const COMMAND_WRITE: u8 = 0x81;
 const COMMAND_QUERY: u8 = 0x84;
@@ -54,16 +45,15 @@ const COMMAND_QUERY: u8 = 0x84;
 /// `ACPI_GPE_EDGE_TRIGGERED`: ACPICA clears the status before our handler runs.
 const GPE_EDGE_TRIGGERED: u32 = 0x00;
 
-/// Most events handled in one pass
+/// Maximum events handled in one pass.
 const MAX_EVENTS_PER_PASS: usize = 64;
 
-/// How long to wait for the EC to do one step, in nanoseconds. Same as Linux's default.
+/// Maximum wait for one EC operation, in nanoseconds.
 const WAIT_LIMIT_NS: u64 = 500_000_000;
 
-/// The EC has 256 registers.
 const REGISTER_COUNT: u64 = 0x100;
 
-/// Only the first few failures are logged, so a dead EC cannot flood the log.
+/// Maximum EC failures logged.
 const MAX_LOGGED_FAILURES: u32 = 8;
 
 struct EcdtKind;
@@ -72,7 +62,7 @@ impl TableKind for EcdtKind {
     const SIGNATURE: &'static [u8; 5] = sys::ACPI_SIG_ECDT;
 }
 
-/// What the ECDT says about the EC, if there is one.
+/// EC details from the ECDT.
 struct Ecdt {
     command: Option<u16>,
     data: Option<u16>,
@@ -84,8 +74,7 @@ impl Ecdt {
     fn get() -> Option<Self> {
         let table = Table::<EcdtKind>::get(1).ok()?;
         let bytes = table.bytes();
-        // The table struct ends in a flexible id, so it is not `Pod`; read
-        // its fixed fields one by one.
+        // The table has a flexible ID, so read its fixed fields individually.
         let control: sys::ACPI_GENERIC_ADDRESS = read_pod(bytes, offset_of!(sys::ACPI_TABLE_ECDT, Control))?;
         let data: sys::ACPI_GENERIC_ADDRESS = read_pod(bytes, offset_of!(sys::ACPI_TABLE_ECDT, Data))?;
         let gpe = *bytes.get(offset_of!(sys::ACPI_TABLE_ECDT, Gpe))?;
@@ -93,7 +82,7 @@ impl Ecdt {
         let port = |address: sys::ACPI_GENERIC_ADDRESS| {
             (address.SpaceId == GAS_SYSTEM_IO).then(|| u16::try_from(address.Address).ok()).flatten()
         };
-        // The id is a NUL-terminated namespace path right after the fixed part.
+        // The NUL-terminated namespace path follows the fixed fields.
         let id = bytes.get(offset_of!(sys::ACPI_TABLE_ECDT, Id)..)?;
         let id = id.split(|byte| *byte == 0).next()?;
 
@@ -221,8 +210,7 @@ impl EmbeddedController {
         unsafe { io::port_read(self.data, Width::W8) }.map_or(0xFF, |byte| byte as u8)
     }
 
-    /// A byte left in the output buffer (an unclaimed event answer, say)
-    /// would be mistaken for our reply, so it goes first.
+    /// Discards stale output before issuing a command.
     fn flush_output(&self) {
         for _ in 0..8 {
             if self.status() & STATUS_OBF == 0 {
@@ -264,14 +252,12 @@ pub fn get() -> Option<&'static EmbeddedController> {
 
 static FAILURES: AtomicU32 = AtomicU32::new(0);
 
-/// Set once the GPE handler is installed, so `start_events` knows there is something to enable.
+/// Set when the GPE handler is installed.
 static EVENTS_INSTALLED: AtomicBool = AtomicBool::new(false);
 
 /// ACPICA's address-space handler for `EmbeddedControl` regions.
 ///
-/// `address` is the EC register, `bit_width` how much to move (firmware
-/// declares multi-byte fields; they go byte by byte, lowest register first,
-/// as the spec says), `value` the data in or out.
+/// Accesses EC registers bytewise, starting at the lowest register.
 ///
 /// # Safety
 /// Called by ACPICA with the `context` we registered (the `&'static
@@ -328,9 +314,8 @@ unsafe extern "C" fn space_handler(
     }
 }
 
-/// ACPICA calls this, in the interrupt, when the EC's GPE fires. ACPICA has
-/// already disabled the GPE; it stays that way until [`events_work`] gives it
-/// back, so the handler only has to queue that.
+/// Queues event work when the EC's GPE fires. ACPICA has disabled the GPE
+/// until [`events_work`] finishes.
 unsafe extern "C" fn gpe_handler(_device: sys::ACPI_HANDLE, _gpe: u32, _context: *mut c_void) -> u32 {
     if work::submit(|| events_work(true)).is_err() {
         klog::log(Source::Ec, Level::Error, format_args!("Work queue full, EC events are off until reboot"));
@@ -338,9 +323,7 @@ unsafe extern "C" fn gpe_handler(_device: sys::ACPI_HANDLE, _gpe: u32, _context:
     sys::ACPI_INTERRUPT_HANDLED
 }
 
-/// The work item behind the GPE: drains the EC's events. `from_gpe` is set
-/// for a pass run because the GPE fired (so the GPE must be given back), and
-/// clear for the one-off pass at start-up (the GPE was never taken).
+/// Drains EC events and re-enables the GPE when called from its handler.
 fn events_work(from_gpe: bool) {
     let Some(ec) = EC.get() else { return };
     ec.service_events();
@@ -356,8 +339,7 @@ fn events_work(from_gpe: bool) {
     }
 }
 
-/// Turns on the EC's GPE and queues one pass for events that were already
-/// waiting. Call it once the namespace is initialized (`_REG` has run).
+/// Enables the EC's GPE and queues an initial event pass.
 pub(super) fn start_events() {
     if !EVENTS_INSTALLED.load(Ordering::Acquire) {
         return;
@@ -375,7 +357,7 @@ pub(super) fn start_events() {
     }
 }
 
-/// Where the EC's ports and device came from.
+/// EC ports and device discovered from firmware.
 enum Found {
     /// The namespace's `PNP0C09` device and its `_CRS`.
     Namespace { device: Device, command: u16, data: u16 },
@@ -383,7 +365,7 @@ enum Found {
     Ecdt { device: Device, command: u16, data: u16, gpe: u8 },
 }
 
-/// The first two I/O ports of a `_CRS`: data first, then command/status.
+/// Returns the data and command/status ports from `_CRS`.
 fn crs_ports(device: &Device) -> Option<(u16, u16)> {
     let ports: Vec<u16> = device
         .resources()
@@ -422,8 +404,7 @@ fn find(namespace: &Namespace<'_>) -> Option<Found> {
 
 /// Finds the EC and registers the address-space handler for it.
 pub(super) fn init(namespace: &Namespace<'_>) {
-    // The EC is reached through I/O ports (the memory-mapped variant is not
-    // handled), and not every architecture has those.
+    // This driver supports only port-mapped ECs.
     if !io::PORT_IO {
         klog::log(Source::Ec, Level::Info, format_args!("No port I/O on this architecture, skipping the embedded controller"));
         return;
@@ -434,8 +415,7 @@ pub(super) fn init(namespace: &Namespace<'_>) {
     };
     let (device, command, data, gpe, origin) = match found {
         Found::Namespace { device, command, data } => {
-            // A plain integer `_GPE` is a GPE on the FADT blocks. A package
-            // would be a GPE on a GPIO block device, which is not handled.
+            // Only plain integer `_GPE` values on the FADT blocks are supported.
             let gpe = device.evaluate_integer("_GPE").ok().and_then(|gpe| u32::try_from(gpe).ok());
             (device, command, data, gpe, "_CRS")
         },

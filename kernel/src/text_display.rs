@@ -1,6 +1,4 @@
 //! Text output on a framebuffer.
-//!
-//! [`TextDisplay`] is a tiny terminal that implements [`OutputStream`]
 
 use hal::util::sync::IrqSpinLock;
 use hal::device::class::framebuffer::Framebuffer;
@@ -8,39 +6,36 @@ use hal::device::class::framebuffer::Framebuffer;
 use crate::font::{self, GLYPH_HEIGHT, GLYPH_WIDTH};
 use crate::io::OutputStream;
 
-/// Colors are `0x00RRGGBB`; the framebuffer's pixel format is applied by the HAL.
+/// Colors are `0x00RRGGBB`
 const FOREGROUND: u32 = 0x00_E0_E0_E0;
 const BACKGROUND: u32 = 0x00_00_00_00;
 
-/// Glyphs are drawn at an integer multiple of their 8x8 size, so text stays
-/// readable on large screens. The scale is picked from the screen size, up to this.
 const MAX_SCALE: usize = 4;
 const MAX_CELL_PIXELS: usize = (GLYPH_WIDTH * MAX_SCALE) * (GLYPH_HEIGHT * MAX_SCALE);
 
 const TAB_WIDTH: usize = 8;
 
-/// The text grid and cursor; [`TextDisplay`] puts a lock around it.
+/// text grid and cursor
 struct Grid<'a> {
     framebuffer: &'a dyn Framebuffer,
-    /// Pixels per glyph pixel, in both directions.
+    /// Pixels per glyph pixel, both directions.
     scale: usize,
     cols: usize,
     rows: usize,
-    /// Pixel position of the top-left cell; centers the grid on the screen.
+    /// Pixel position of the top-left cell
     origin_x: usize,
     origin_y: usize,
-    /// Cursor cell. `col == cols` means the line is full and the next glyph
-    /// wraps to the next line (so a full line does not scroll early).
+    /// Cursor cell. `col == cols` means the line is full
     col: usize,
     row: usize,
 }
 
 impl<'a> Grid<'a> {
-    /// `None` if the framebuffer is too small to hold a single character cell.
+    /// `None` if the framebuffer is too small
     fn new(framebuffer: &'a dyn Framebuffer) -> Option<Self> {
         let (width, height) = framebuffer.dimensions();
 
-        // At least 80 columns and 25 rows wherever the screen allows it.
+        // At least 80 columns and 25 rows
         let scale = (width / 640).min(height / 400).clamp(1, MAX_SCALE);
         let (cell_width, cell_height) = (GLYPH_WIDTH * scale, GLYPH_HEIGHT * scale);
         let (cols, rows) = (width / cell_width, height / cell_height);
@@ -69,10 +64,8 @@ impl<'a> Grid<'a> {
     }
 
     /// Interprets one byte of terminal output.
-    ///
-    /// Printable ASCII is drawn. `\n`, `\r`, backspace and tab move the
-    /// cursor. UTF-8 sequences show up as a single `?`, and every other
-    /// control byte is ignored.
+    /// 
+    /// Currently, UTF-8 is drawn as a single `?`
     fn put_byte(&mut self, byte: u8) {
         match byte {
             b'\n' => self.newline(),
@@ -85,7 +78,7 @@ impl<'a> Grid<'a> {
                 }
             },
             0x20..=0x7E => self.put_glyph(byte),
-            // Continuation bytes of a UTF-8 sequence; its first byte already drew the `?`.
+            // continuation bytes of a utf-8 sequence
             0x80..=0xBF => {}
             0xC0..=0xFF => self.put_glyph(b'?'),
             _ => {}
@@ -100,11 +93,7 @@ impl<'a> Grid<'a> {
         }
     }
 
-    /// Moves the cursor one cell back, without erasing. A terminal's erase is
-    /// backspace, space, backspace, which is what the console's line editing sends.
-    ///
-    /// At the start of a line it goes to the end of the line above, because
-    /// the only way to be there is that the line above wrapped.
+    /// Moves the cursor one cell back, without erasing.
     fn backspace(&mut self) {
         if self.col > 0 {
             self.col -= 1;
@@ -124,8 +113,7 @@ impl<'a> Grid<'a> {
         self.col += 1;
     }
 
-    /// Draws `glyph` in the cursor's cell, background included, so whatever
-    /// was there before is replaced.
+    /// Draws `glyph` in the cursor's cell
     fn draw_cell(&self, glyph: &[u8; GLYPH_HEIGHT]) {
         let scale = self.scale;
         let (cell_width, cell_height) = (GLYPH_WIDTH * scale, GLYPH_HEIGHT * scale);
@@ -152,16 +140,11 @@ impl<'a> Grid<'a> {
 }
 
 /// A [`Framebuffer`] used as a text screen.
-///
-/// Writing to it needs no setup beyond [`TextDisplay::new`], and it can be
-/// written to from anywhere: the cursor state sits behind an interrupt-safe lock.
 pub struct TextDisplay<'a> {
     grid: IrqSpinLock<Grid<'a>>,
 }
 
 impl<'a> TextDisplay<'a> {
-    /// Takes over `framebuffer` as a text screen and clears it. `None` if it is
-    /// too small to hold a single character cell.
     pub fn new(framebuffer: &'a dyn Framebuffer) -> Option<Self> {
         Some(Self { grid: IrqSpinLock::new(Grid::new(framebuffer)?) })
     }

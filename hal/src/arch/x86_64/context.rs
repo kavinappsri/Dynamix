@@ -1,4 +1,4 @@
-//! x86_64 kernel-stack switching
+//! x86_64 task-context switching.
 
 use core::arch::global_asm;
 
@@ -66,44 +66,37 @@ unsafe extern "win64" {
     fn dynamix_x86_switch(prev_sp: *mut usize, next_sp: usize);
 }
 
-/// Saves the running task's context on its stack, stores the resulting stack
-/// pointer in `*prev_sp`, and resumes the context whose stack pointer is
-/// `next_sp`. Returns when something switches back to the saved context.
+/// Saves the current context to its stack and resumes `next_sp`.
+/// Returns when this context resumes.
 ///
 /// # Safety
-/// `next_sp` must come from [`init_stack`] or from an earlier `*prev_sp` of a
-/// context that is not running anywhere, and `prev_sp` must stay valid until
-/// then. Interrupts must be masked.
+/// `next_sp` must come from [`init_stack`] or a saved, non-running context.
+/// `prev_sp` must remain valid until this context resumes. Interrupts must be masked.
 #[inline(never)]
 pub unsafe fn switch(prev_sp: *mut usize, next_sp: usize) {
     // SAFETY: forwarded to the caller.
     unsafe { dynamix_x86_switch(prev_sp, next_sp) }
 }
 
-/// Lays out a stack so the first [`switch`] to it starts `entry` with
-/// interrupts as they were at the switch. `stack_top` is the end of the stack
-/// memory. Returns the stack pointer to hand to [`switch`].
+/// Prepares a stack so the first [`switch`] starts `entry` with the current
+/// interrupt state, and returns the stack pointer to pass to [`switch`].
 ///
 /// # Safety
-/// `stack_top` must be the end of a writable region large enough for the
-/// initial frame (about 300 bytes) plus whatever `entry` uses.
+/// `stack_top` must end a writable region large enough for the initial frame
+/// (about 300 bytes) and `entry`'s stack use.
 pub unsafe fn init_stack(stack_top: usize, entry: Entry) -> usize {
     let top = stack_top & !0xF;
-    // `entry` is "called" by the final `ret` of `switch`. A real call leaves
-    // the stack 8 bytes off 16-byte alignment (the return address), with the
-    // caller's shadow space above that return address. The return address
-    // `entry` sees is 0, which also ends any backtrace.
+    // `switch` returns into `entry`; reserve the Windows x64 shadow space and
+    // leave a zero return address to terminate the frame chain.
     let entry_slot = top - SHADOW_BYTES - 16;
     let sp = entry_slot - GPR_COUNT * 8 - XMM_BYTES;
 
     let words = (top - sp) / 8;
     for i in 0..words {
-        // SAFETY: inside the region the caller vouched for; zeroes the saved
-        // registers (so `rbp` is 0, the end of the frame chain) and the
-        // fake return address.
+        // SAFETY: inside the caller-provided region; zeroes saved registers and the return address.
         unsafe { (sp as *mut usize).add(i).write(0) };
     }
-    // SAFETY: as above.
+    // SAFETY: inside the caller-provided region.
     unsafe { (entry_slot as *mut usize).write(entry as usize) };
     sp
 }

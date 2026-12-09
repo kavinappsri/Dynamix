@@ -1,4 +1,4 @@
-//! Turns `ACPI_STATUS` into a result, and rust-compatible types
+//! Converts ACPICA statuses and strings to Rust types.
 
 use core::ffi::CStr;
 
@@ -6,19 +6,18 @@ use acpica_sys as sys;
 
 use super::AcpiError;
 
-/// ACPICA's own name for a status (`AE_NOT_FOUND`, ...).
+/// ACPICA name for a status code.
 pub(super) fn status_name(status: u32) -> &'static str {
-    // SAFETY: AcpiFormatException returns a pointer to a static,
-    // NUL-terminated string, never null.
+    // SAFETY: ACPICA returns a non-null, static, NUL-terminated string.
     unsafe { CStr::from_ptr(sys::AcpiFormatException(status)) }.to_str().unwrap_or("AE_?")
 }
 
-/// `AE_CODE_AML` and friends live in the top nibble of a status.
+/// Status-code class mask and AML class.
 const CODE_CLASS_MASK: u32 = 0xF000;
 const CODE_CLASS_AML: u32 = 0x3000;
 
 impl AcpiError {
-    /// Maps a failed `ACPI_STATUS`.
+    /// Maps a failed `ACPI_STATUS` to [`AcpiError`].
     pub(super) fn from_status(status: u32) -> Self {
         match status {
             sys::AE_NOT_FOUND | sys::AE_NOT_EXIST => AcpiError::NotFound,
@@ -33,12 +32,12 @@ impl AcpiError {
     }
 }
 
-/// `ACPI_SUCCESS` as a `Result`.
+/// Converts `ACPI_SUCCESS` to `Result`.
 pub(super) fn check(status: u32) -> Result<(), AcpiError> {
     if sys::acpi_success(status) { Ok(()) } else { Err(AcpiError::from_status(status)) }
 }
 
-/// Copies `name` into a NUL-terminated buffer of `N` bytes, for ACPICA's C strings.
+/// Copies `name` into an `N`-byte NUL-terminated buffer.
 pub(super) fn c_name<const N: usize>(name: &str) -> Result<[u8; N], AcpiError> {
     if name.is_empty() || name.len() >= N || name.bytes().any(|byte| byte == 0) {
         return Err(AcpiError::BadParameter);

@@ -10,24 +10,12 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crate::firmware::boot_info::BootInfo;
 
 unsafe extern "Rust" {
-    /// The kernel's entry point, exported by [`entry!`](crate::entry) under
-    /// this symbol name.
+    /// The kernel's entry point
     #[link_name = "dynamix_kernel_main"]
     fn kernel_main(boot: &'static mut BootInfo<'static>) -> !;
 }
 
-/// Declares the kernel's entry point, which the HAL calls once the machine is
-/// described.
-///
-/// ```ignore
-/// fn kernel_main(boot: &'static mut hal::firmware::boot_info::BootInfo<'static>) -> ! {
-///     /* ... */
-/// }
-/// hal::entry!(kernel_main);
-/// ```
-///
-/// The function's type is checked here, so a mismatch is a compile error
-/// instead of undefined behaviour at the call.
+/// Declares the kernel's entry point
 #[macro_export]
 macro_rules! entry {
     ($main:path) => {
@@ -41,10 +29,7 @@ macro_rules! entry {
     };
 }
 
-/// Where `BootInfo` lives from the moment it is complete. It sits inside the
-/// image, so on x86_64 it is reachable at its load address before the jump to
-/// the higher half and at its higher-half alias after it (the firmware stack
-/// it was built on is neither mapped afterwards nor safe to keep).
+/// Where `BootInfo` lives 
 struct BootInfoSlot(UnsafeCell<MaybeUninit<BootInfo<'static>>>);
 
 // SAFETY: written once by the boot core before the kernel starts; afterwards
@@ -64,8 +49,7 @@ pub(crate) fn store(boot: BootInfo<'static>) {
 /// The stored boot info.
 ///
 /// # Safety
-/// [`store`] must have run, and the returned reference must be the only one
-/// alive (it is handed to the kernel's entry point and nobody else).
+/// [`store`] must have run, and the returned reference must be the only one alive
 pub(crate) unsafe fn stored() -> &'static mut BootInfo<'static> {
     // SAFETY: upheld by the caller.
     unsafe { (*BOOT_INFO.0.get()).assume_init_mut() }

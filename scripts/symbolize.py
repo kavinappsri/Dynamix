@@ -2,30 +2,6 @@
 
 Usage:
     scripts/symbolize.py <target-or-file> [logfile]
-
-<target-or-file> is one of:
-    aarch64   the newest target/aarch64-unknown-none/{release,debug}/dynamix_kernel
-    armv7     the newest target/armv7a-none-eabi/{release,debug}/dynamix_kernel
-    x64       target/dynamix_x64.map (written by the linker on every x86_64 build)
-    <path>    an ELF kernel image, or a linker .map file
-
-The log is read from `logfile`, or from stdin, so a report can be pasted or
-piped in straight from the serial console:
-
-    cargo run ... | tee serial.log          # then, after a crash:
-    scripts/symbolize.py aarch64 serial.log
-    pbpaste | scripts/symbolize.py x64      # macOS: report copied from the terminal
-
-The symbols must come from the same build that produced the log.
-
-How it works: every report ends with an `anchor:` line, the run-time address of
-the function `dynamix_fault_anchor`. Comparing that with the anchor's address
-in the symbol file gives the load slide, which is subtracted from every
-backtrace address before the lookup.
-
-Optional extras (all auto-detected):
-    rust-demangler   pip install rust-demangler    (else rustfilt, llvm-cxxfilt, c++filt)
-    file:line info   llvm-symbolizer or addr2line on PATH (ELF images only)
 """
 
 import argparse

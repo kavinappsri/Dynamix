@@ -1,4 +1,4 @@
-//! Wait queues: how a task sleeps until something happens.
+//! Wait queues for task synchronization.
 
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
@@ -8,15 +8,10 @@ use super::task::Task;
 use crate::runtime::timer;
 use crate::util::sync::IrqSpinLock;
 
-/// A set of tasks waiting for a condition that some other code makes true.
+/// Tasks waiting for a condition.
 ///
-/// The waiting side and the signaling side must agree on the condition
-/// through some other means (an atomic, a lock-protected value): the queue
-/// only holds the sleepers. The protocol that makes this race-free:
-///
-/// * the **waiter** passes the condition to [`wait_until`](Self::wait_until);
-/// * the **signaler** makes the condition true *first*, then calls
-///   [`notify_one`](Self::notify_one) or [`notify_all`](Self::notify_all).
+/// Synchronize the condition separately; wait with [`wait_until`](Self::wait_until)
+/// and notify only after making it true.
 pub struct WaitQueue {
     pub(super) waiters: IrqSpinLock<VecDeque<Arc<Task>>>,
 }
@@ -26,26 +21,24 @@ impl WaitQueue {
         Self { waiters: IrqSpinLock::new(VecDeque::new()) }
     }
 
-    /// Sleeps until `condition` returns true. `condition` runs with the queue's lock held and interrupts masked
+    /// Sleeps until `condition` is true. Runs it with the queue lock held and
+    /// interrupts masked.
     pub fn wait_until(&self, mut condition: impl FnMut() -> bool) {
         wait_core(Some(self), None, &mut condition);
     }
 
-    /// Like [`wait_until`](Self::wait_until), but gives up after `timeout`
-    /// (forever if `None`). Returns whether the condition was met; a
-    /// condition that became true just as the time ran out counts as met.
+    /// Waits until the condition is true or `timeout` expires; `None` waits
+    /// indefinitely. A condition met as the timeout expires counts as met.
     pub fn wait_until_timeout(&self, timeout: Option<Duration>, mut condition: impl FnMut() -> bool) -> bool {
         let deadline = timeout.map(|timeout| timer::now_ns().saturating_add(duration_ns(timeout)));
         wait_core(Some(self), deadline, &mut condition)
     }
 
-    /// Wakes the task that has waited longest. Returns whether there was one
-    /// to wake.
+    /// Wakes the longest-waiting task. Returns whether one was woken.
     pub fn notify_one(&self) -> bool {
         let woke = {
             let mut waiters = self.waiters.lock();
-            // A task can still be listed after something else woke it waking it is a no-op, so move on
-            // to the next.
+            // Skip tasks already woken by another event.
             loop {
                 match waiters.pop_front() {
                     Some(task) if super::wake(&task) => break true,
@@ -54,13 +47,12 @@ impl WaitQueue {
                 }
             }
         };
-        // The lock is gone, so a task that was just woken can run right now
-        // instead of at the next tick.
+        // Yield to the woken task now that the lock is released.
         super::preempt_point();
         woke
     }
 
-    /// Wakes every waiting task. Returns how many were woken.
+    /// Wakes all waiters and returns the number woken.
     pub fn notify_all(&self) -> usize {
         let mut woken = 0;
         {
@@ -75,7 +67,7 @@ impl WaitQueue {
         woken
     }
 
-    /// Takes `task` out of the queue if it is in it.
+    /// Removes `task` from the queue if it is present.
     fn remove(&self, task: &Arc<Task>) {
         let mut waiters = self.waiters.lock();
         if let Some(index) = waiters.iter().position(|queued| Arc::ptr_eq(queued, task)) {
@@ -94,9 +86,8 @@ pub(super) fn duration_ns(duration: Duration) -> u64 {
     u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
 }
 
-/// Sleeps until `condition` holds or `deadline` (an absolute `timer::now_ns` time) passes; returns whether the
-/// condition held. With no `queue` nothing can signal, so it is a plain sleep
-/// (`condition` should be `|| false`).
+/// Sleeps until `condition` holds or the absolute `timer::now_ns` deadline
+/// passes. Without a queue, this is a plain sleep.
 pub(super) fn wait_core(queue: Option<&WaitQueue>, deadline: Option<u64>, condition: &mut dyn FnMut() -> bool) -> bool {
     if !super::can_block() {
         return poll(deadline, condition);
@@ -104,15 +95,13 @@ pub(super) fn wait_core(queue: Option<&WaitQueue>, deadline: Option<u64>, condit
 
     let task = super::current();
     let mut timeout_timer: Option<timer::TimerHandle> = None;
-    // The timer service refused (table full): wake ourselves by yielding.
+    // Poll if no timeout timer can be scheduled.
     let mut polling = false;
 
     let satisfied = loop {
         super::preempt_disable();
 
-        // Announce that we are about to sleep, then check the condition, both
-        // under the queue's lock. A notify that happens after the check finds
-        // us in the queue; one that happened before is seen by the check.
+        // Mark blocking and check under the queue lock to avoid missed wake-ups.
         let met = {
             let mut waiters = queue.map(|queue| queue.waiters.lock());
             task.set_blocking();
@@ -121,7 +110,7 @@ pub(super) fn wait_core(queue: Option<&WaitQueue>, deadline: Option<u64>, condit
                 true
             } else {
                 if let Some(waiters) = waiters.as_mut() {
-                    // Still queued from an earlier lap if the wake-up was a timeout or spurious.
+                    // A timeout or spurious wake-up may leave it queued.
                     if !waiters.iter().any(|queued| Arc::ptr_eq(queued, &task)) {
                         waiters.push_back(Arc::clone(&task));
                     }
@@ -135,9 +124,7 @@ pub(super) fn wait_core(queue: Option<&WaitQueue>, deadline: Option<u64>, condit
         }
 
         if let Some(deadline) = deadline {
-            // After `set_blocking`, so a timer that fires from here on finds
-            // us announced; and a timer cannot have fired yet if this says
-            // there is time left, because it never fires early.
+            // Check after `set_blocking`; timers do not fire early.
             let now = timer::now_ns();
             if now >= deadline {
                 task.set_running();
@@ -160,16 +147,15 @@ pub(super) fn wait_core(queue: Option<&WaitQueue>, deadline: Option<u64>, condit
             super::preempt_enable();
             super::yield_now();
         } else {
-            // Everything is registered: being switched away from is now just
-            // what we want, so this may sleep right here if a switch was due.
+            // The task is registered for wake-up before switching away.
             super::preempt_enable();
-            // Sleeps unless a wake-up got in since `set_blocking`.
+            // Sleep unless a wake-up arrived after `set_blocking`.
             super::schedule();
         }
     };
 
     if let Some(handle) = timeout_timer {
-        // Drops the timer's reference to us. If it already fired, this does nothing.
+        // Cancel the timeout and release its task reference.
         timer::cancel(handle);
     }
     if let Some(queue) = queue {
@@ -178,7 +164,7 @@ pub(super) fn wait_core(queue: Option<&WaitQueue>, deadline: Option<u64>, condit
     satisfied
 }
 
-/// The fallback where sleeping is impossible.
+/// Polls when the caller cannot sleep.
 fn poll(deadline: Option<u64>, condition: &mut dyn FnMut() -> bool) -> bool {
     loop {
         if condition() {

@@ -1,4 +1,4 @@
-//! The scheduler
+//! Task scheduler.
 
 mod percpu;
 mod task;
@@ -19,20 +19,20 @@ use crate::runtime::timer::{self, TimerError};
 use percpu::{this_cpu, CPUS};
 use task::state;
 
-/// How long a task can keep the CPU while another one is waiting for it
+/// Time before a contended task is preempted.
 pub const TIME_SLICE: Duration = Duration::from_millis(10);
 
-/// The stack size [`spawn`] gives a task
+/// Default stack size for [`spawn`].
 pub const DEFAULT_STACK_SIZE: usize = 64 * 1024;
 
 const IDLE_STACK_SIZE: usize = 32 * 1024;
 
-/// [`init`] has run: the boot context is a task and the per-CPU state exists.
+/// Whether [`init`] has run.
 static READY: AtomicBool = AtomicBool::new(false);
-/// [`start`] has run, tasks are preempted and blocking calls block.
+/// Whether [`start`] has enabled preemption.
 static STARTED: AtomicBool = AtomicBool::new(false);
 static NEXT_ID: AtomicU64 = AtomicU64::new(2);
-/// Tasks that exist and can be queued: everything but idle tasks and the dead.
+/// Existing non-idle tasks.
 static LIVE_TASKS: AtomicUsize = AtomicUsize::new(0);
 static ONLINE_CPUS: AtomicUsize = AtomicUsize::new(0);
 
@@ -59,28 +59,26 @@ impl fmt::Display for StartError {
     }
 }
 
-/// Counters for diagnostics; see [`stats`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SchedStats {
-    /// Whether tasks are being preempted ([`start`] has run).
+    /// Whether preemption is enabled.
     pub started: bool,
-    /// CPUs running tasks.
+    /// Online CPUs.
     pub cpus: usize,
-    /// Tasks that exist (not counting the idle tasks).
+    /// Existing non-idle tasks.
     pub tasks: usize,
-    /// Tasks waiting for a CPU right now.
+    /// Tasks waiting for a CPU.
     pub ready: usize,
-    /// Switches from one task to another.
+    /// Context switches between tasks.
     pub context_switches: u64,
-    /// Sleeping tasks that were woken.
+    /// Sleeping tasks woken.
     pub wakeups: u64,
-    /// Time-slice timers arme
+    /// Time-slice timers armed.
     pub slice_timers_armed: u64,
-    /// Time-slice timers that expired (the rest were canceled).
+    /// Expired time-slice timers.
     pub slice_timers_expired: u64,
 }
 
-/// A snapshot of the scheduler's counters.
 pub fn stats() -> SchedStats {
     let cpus = ONLINE_CPUS.load(Ordering::Relaxed);
     SchedStats {
@@ -99,9 +97,7 @@ fn alloc_id() -> TaskId {
     TaskId(NEXT_ID.fetch_add(1, Ordering::Relaxed))
 }
 
-/// Sets the scheduler up on the boot CPU: the code that is running becomes
-/// the first task (id [`TaskId::BOOT`], named `main`, keeping the stack it
-/// booted with), and the CPU gets an idle task.
+/// Initializes scheduling on the boot CPU.
 pub fn init() -> Result<(), SpawnError> {
     if READY.load(Ordering::Acquire) {
         return Ok(());
@@ -135,7 +131,7 @@ fn init_boot_cpu() -> Result<(), SpawnError> {
     Ok(())
 }
 
-/// Starts preemptive scheduling on the boot CPU
+/// Starts preemptive scheduling on the boot CPU.
 pub fn start() -> Result<(), StartError> {
     if !READY.load(Ordering::Acquire) {
         return Err(StartError::NotInitialized);
@@ -154,18 +150,17 @@ pub fn start() -> Result<(), StartError> {
     Ok(())
 }
 
-/// Whether [`start`] has run, i.e. whether tasks are preempted and blocking
-/// calls block.
+/// Whether preemption has started.
 pub fn is_running() -> bool {
     STARTED.load(Ordering::Acquire)
 }
 
-/// Makes sure the running task's turn will end. Interrupts must be masked.
+/// Ends the running task's turn. Interrupts must be masked.
 fn arm_slice_timer(here: &percpu::PerCpu) {
     if here.slice_armed.load(Ordering::Relaxed) {
         return;
     }
-    // The callback captures nothing, so this does not allocate.
+    // This callback captures nothing, so it does not allocate.
     match timer::after(TIME_SLICE, slice_expired) {
         Ok(handle) => {
             // SAFETY: interrupts are masked and only this CPU touches the cell.
@@ -173,15 +168,12 @@ fn arm_slice_timer(here: &percpu::PerCpu) {
             here.slice_armed.store(true, Ordering::Relaxed);
             SLICE_TIMERS_ARMED.fetch_add(1, Ordering::Relaxed);
         }
-        // The timer table is full. Ask for a reschedule at the next chance
-        // instead: the task loses the rest of its turn, but is not stuck with
-        // a CPU hog.
+        // Reschedule at the next opportunity if no timer slot is available.
         Err(_) => here.need_resched.store(true, Ordering::Relaxed),
     }
 }
 
-/// Drops the pending slice timer, if there is one, so that a CPU that is
-/// about to idle is not woken for nothing. Interrupts must be masked.
+/// Cancels the pending slice timer. Interrupts must be masked.
 fn cancel_slice_timer(here: &percpu::PerCpu) {
     if !here.slice_armed.swap(false, Ordering::Relaxed) {
         return;
@@ -192,8 +184,6 @@ fn cancel_slice_timer(here: &percpu::PerCpu) {
     }
 }
 
-/// The slice timer expired, in interrupt context: the running task has had its
-/// turn, if anything else wants one.
 fn slice_expired() {
     let here = this_cpu();
     here.slice_armed.store(false, Ordering::Relaxed);
@@ -206,8 +196,7 @@ fn slice_expired() {
 }
 
 
-/// Creates a task running `f`, with a [`DEFAULT_STACK_SIZE`] stack, and makes
-/// it runnable. The task ends when `f` returns.
+/// Spawns a task on a [`DEFAULT_STACK_SIZE`] stack. It exits when `f` returns.
 pub fn spawn<F>(name: &str, f: F) -> Result<JoinHandle, SpawnError>
 where
     F: FnOnce() + Send + 'static,
@@ -215,8 +204,7 @@ where
     spawn_with_stack(name, DEFAULT_STACK_SIZE, f)
 }
 
-/// Like [`spawn`], with a stack of at least `stack_size` bytes (rounded up to
-/// whole pages). Remember an interrupt handler runs on top of it.
+/// Like [`spawn`], with a page-rounded stack of at least `stack_size` bytes.
 pub fn spawn_with_stack<F>(name: &str, stack_size: usize, f: F) -> Result<JoinHandle, SpawnError>
 where
     F: FnOnce() + Send + 'static,
@@ -227,8 +215,8 @@ where
 
     let task = Task::new(alloc_id(), name, stack_size, false, Box::new(f))?;
 
-    // Every run queue must be able to hold every task, so that waking one
-    // never allocates (it can happen in an interrupt handler).
+    // Reserve room for every task in each run queue, so waking a task never
+    // allocates (wake-ups can happen in interrupt handlers).
     let live = LIVE_TASKS.fetch_add(1, Ordering::AcqRel) + 1;
     for here in &CPUS[..ONLINE_CPUS.load(Ordering::Acquire)] {
         here.rq.lock().reserve_for(live);
@@ -239,14 +227,13 @@ where
     Ok(JoinHandle { task })
 }
 
-/// Where every task but the idle ones begins. `Task::new` points the fresh
-/// stack's return address at this.
+/// Entry point for non-idle tasks.
 extern "C" fn task_start() -> ! {
-    // We got here by being switched to, with interrupts masked.
+    // Context switches enter here with interrupts masked.
     finish_switch();
     cpu::irq_enable();
 
-    // The task reference must be gone before `exit`, which never returns.
+    // Release the task reference before `exit`.
     let entry = {
         let task = current();
         // SAFETY: this is the task itself, running for the first time.
@@ -258,26 +245,24 @@ extern "C" fn task_start() -> ! {
     exit()
 }
 
-/// Ends the running task. A task that returns from its closure ends the same way.
+/// Ends the running task.
 pub fn exit() -> ! {
     let task = current();
     LIVE_TASKS.fetch_sub(1, Ordering::AcqRel);
 
-    // Once the task is dead the next switch away from it is for good, so
-    // nothing may preempt it between here and that switch. The interrupt
-    // state is deliberately not restored: whatever runs next restores its own.
+    // Do not preempt before switching away from this dead task. The next task
+    // restores its own interrupt state.
     let _ = cpu::irq_save();
     task.state.store(state::DEAD, Ordering::SeqCst);
     task.exited.notify_all();
-    // The CPU holds the last reference it needs (see `finish_switch`); ours
-    // must not be left behind on a stack that is about to be freed.
+    // Drop this reference; `finish_switch` releases the last one after switching.
     drop(task);
 
     schedule_irqs_off();
     unreachable!("a dead task was scheduled again");
 }
 
-/// The body of every CPU's idle task.
+/// Runs as each CPU's idle task.
 fn idle_main() {
     loop {
         cpu::irq_disable();
@@ -285,24 +270,20 @@ fn idle_main() {
         if here.need_resched.load(Ordering::Relaxed) || here.nr_ready.load(Ordering::Relaxed) > 0 {
             cpu::irq_enable();
         } else {
-            // Unmasks and sleeps in one step, so a wake-up cannot slip in between.
+            // Unmask and sleep atomically to avoid missed wake-ups.
             cpu::irq_enable_and_wait();
         }
-        // Runs whatever became ready; returns at once if nothing did.
         schedule();
     }
 }
 
-/// The task running on this CPU.
-///
-/// # Panics
-/// If called before [`init`].
+/// Returns the task running on this CPU. Panics before [`init`].
 fn current() -> Arc<Task> {
     let irq = cpu::irq_save();
     let ptr = this_cpu().current.load(Ordering::Acquire);
     assert!(!ptr.is_null(), "scheduler used before init");
-    // SAFETY: `current` points at the task in `rq.running`, which holds a
-    // reference for as long as it is running, and the caller is that task.
+    // SAFETY: `current` points to the task in `rq.running`, which keeps a
+    // reference for as long as the task runs. The caller is that task.
     let task = unsafe {
         Arc::increment_strong_count(ptr);
         Arc::from_raw(ptr)
@@ -311,24 +292,22 @@ fn current() -> Arc<Task> {
     task
 }
 
-/// The id of the running task, or `None` before [`init`]. In an interrupt
-/// handler this is the task that was interrupted.
+/// Returns the running task's ID, or `None` before [`init`]. In an interrupt
+/// handler, returns the interrupted task's ID.
 pub fn current_id() -> Option<TaskId> {
     if !READY.load(Ordering::Acquire) {
         return None;
     }
     let irq = cpu::irq_save();
     let ptr = this_cpu().current.load(Ordering::Acquire);
-    // SAFETY: as in `current`; only read, and interrupts are masked.
+    // SAFETY: as in `current`; this only reads the pointer, with interrupts masked.
     let id = (!ptr.is_null()).then(|| unsafe { (*ptr).id() });
     cpu::irq_restore(irq);
     id
 }
 
-/// The number of the CPU this runs on (0 before [`init`]). In a task that can
-/// be preempted the answer may be stale by the time it is used: a task can be
-/// moved to another CPU at any point where it is not holding a lock or
-/// masking interrupts.
+/// Returns the CPU number, or 0 before [`init`]. May change between calls in a
+/// preemptible task.
 pub fn cpu_id() -> usize {
     if !READY.load(Ordering::Acquire) {
         return 0;
@@ -336,7 +315,7 @@ pub fn cpu_id() -> usize {
     this_cpu().id.load(Ordering::Relaxed) as usize
 }
 
-/// Writes the running task's name and id, for fault reports. Takes no lock, so it is safe in a fault handler.
+/// Writes the running task's name and ID for fault reports, without a lock.
 pub fn describe_current(out: &mut dyn fmt::Write) -> fmt::Result {
     if !READY.load(Ordering::Acquire) {
         return out.write_str("none (scheduler not initialized)");
@@ -345,15 +324,12 @@ pub fn describe_current(out: &mut dyn fmt::Write) -> fmt::Result {
     if ptr.is_null() {
         return out.write_str("none");
     }
-    // SAFETY: the running task is alive. A fault handler is the one caller
-    // that can't mask interrupts first, but it runs with them masked already.
+    // SAFETY: the running task is alive; fault handlers already have interrupts masked.
     let task = unsafe { &*ptr };
     write!(out, "{} (task {})", task.name(), task.id())
 }
 
-/// Whether the caller may block right now: the scheduler is started, and the
-/// caller is a task (not an interrupt handler) with interrupts unmasked and
-/// preemption enabled.
+/// Whether the caller can block.
 pub fn can_block() -> bool {
     if !STARTED.load(Ordering::Relaxed) || !cpu::irqs_enabled() {
         return false;
@@ -362,17 +338,14 @@ pub fn can_block() -> bool {
     here.preempt_count.load(Ordering::Relaxed) == 0 && here.irq_depth.load(Ordering::Relaxed) == 0
 }
 
-/// Gives other tasks a turn. Returns immediately if none is waiting, or if
-/// the caller [cannot block](can_block).
+/// Gives other tasks a turn if the caller [can block](can_block).
 pub fn yield_now() {
     if can_block() {
         schedule();
     }
 }
 
-/// Puts the running task to sleep for at least `duration`. Returns `false`,
-/// without sleeping, where the caller [cannot block](can_block); the caller
-/// then decides what to do instead (busy-wait, usually).
+/// Sleeps for `duration`, returning `false` if the caller [cannot block](can_block).
 pub fn sleep(duration: Duration) -> bool {
     if !can_block() {
         return false;
@@ -382,11 +355,9 @@ pub fn sleep(duration: Duration) -> bool {
     true
 }
 
-/// Makes a sleeping task runnable. Returns whether it was woken: `false` if it
-/// was not asleep (already running or queued, or dead).
+/// Makes a sleeping task runnable. Returns `false` if it was not asleep.
 pub(crate) fn wake(task: &Arc<Task>) -> bool {
-    // Keeps this from being moved to another CPU or switched away from in the
-    // middle (and gives `preempt_enable` a chance to switch to the woken task).
+    // Prevent migration during the state change; `preempt_enable` may switch afterward.
     preempt_disable();
     let woke = loop {
         match task.state.load(Ordering::Acquire) {
@@ -419,63 +390,51 @@ pub(crate) fn wake(task: &Arc<Task>) -> bool {
     woke
 }
 
-/// Picks the CPU for a task that just became runnable.
+/// Selects a CPU for a newly runnable task.
 fn select_cpu(task: &Task) -> usize {
     let online = ONLINE_CPUS.load(Ordering::Acquire).max(1);
     let allowed = task.affinity.load(Ordering::Relaxed);
     let last = task.last_cpu.load(Ordering::Relaxed) as usize;
-    // Where it ran last, while its cache is still warm; else the first CPU
-    // that is allowed. (Spreading load is for the load balancer.)
+    // Prefer the last CPU for cache locality; otherwise choose the first allowed.
     if last < online && allowed & (1u64 << last) != 0 {
         return last;
     }
     (0..online).find(|&id| allowed & (1u64 << id) != 0).unwrap_or(0)
 }
 
-/// Puts a task whose state is already `READY` on a run queue and asks that
-/// CPU to look at it.
+/// Queues a ready task and requests a reschedule.
 fn make_ready(task: &Arc<Task>) {
     let target = select_cpu(task);
     let here = &CPUS[target];
     {
         let mut rq = here.rq.lock();
-        // Capacity was reserved by `spawn`, so this does not allocate.
+        // `spawn` reserved capacity; this does not allocate.
         rq.ready.push_back(Arc::clone(task));
         here.nr_ready.fetch_add(1, Ordering::Relaxed);
     }
-    // A task that slept has used less than its share, so it runs at the
-    // CPU's next chance instead of waiting for the end of the current turn.
-    // That keeps wake-ups (an interrupt's deferred work, a keypress) snappy.
-    //
-    // SMP: when `target` is not this CPU this only sets a flag that CPU
-    // looks at on its own next interrupt or tick. A reschedule IPI belongs here.
+    // The target CPU checks this at its next interrupt or tick.
     here.need_resched.store(true, Ordering::Release);
 }
 
-// ---------------------------------------------------------------------------
-// Preemption control
-// ---------------------------------------------------------------------------
 
-/// Whether the CPU should reschedule if it is allowed to right now.
+/// Whether the CPU should reschedule now.
 fn resched_wanted(here: &percpu::PerCpu) -> bool {
     STARTED.load(Ordering::Relaxed) && here.irq_depth.load(Ordering::Relaxed) == 0 && here.need_resched.load(Ordering::Relaxed)
 }
 
-/// Stops the scheduler from switching away from the running task until the
-/// matching [`preempt_enable`]. Nests. Does nothing before [`init`].
+/// Prevents task switches until the matching [`preempt_enable`]. Calls may
+/// nest; does nothing before [`init`].
 pub fn preempt_disable() {
     if !READY.load(Ordering::Relaxed) {
         return;
     }
-    // Masked so the task cannot move to another CPU between finding the
-    // CPU's block and bumping its counter.
+    // Prevent migration while updating this CPU's counter.
     let irq = cpu::irq_save();
     this_cpu().preempt_count.fetch_add(1, Ordering::Relaxed);
     cpu::irq_restore(irq);
 }
 
-/// Undoes one [`preempt_disable`]. If that makes preemption possible again and
-/// a switch was asked for in the meantime, switches now.
+/// Undoes one [`preempt_disable`] and switches if preemption is pending.
 pub fn preempt_enable() {
     if !READY.load(Ordering::Relaxed) {
         return;
@@ -484,11 +443,10 @@ pub fn preempt_enable() {
     let irq = cpu::irq_save();
     let here = this_cpu();
     let count = here.preempt_count.load(Ordering::Relaxed);
-    // 0: unmatched. The scheduler came up while a lock was held, say.
+    // Ignore unmatched enables, which can occur if the scheduler started under a lock.
     if count != 0 {
         here.preempt_count.store(count - 1, Ordering::Relaxed);
-        // Only where the caller could have been preempted anyway: with
-        // interrupts masked the caller expects not to be switched away from.
+        // Switch only if the caller was preemptible before interrupts were masked.
         if count == 1 && was_enabled && resched_wanted(here) {
             schedule_irqs_off();
         }
@@ -496,14 +454,13 @@ pub fn preempt_enable() {
     cpu::irq_restore(irq);
 }
 
-/// A place where the running task can be switched away from if something more
-/// urgent became ready, and nothing prevents it.
+/// Checks for pending preemption.
 pub(crate) fn preempt_point() {
     preempt_disable();
     preempt_enable();
 }
 
-/// The start of every interrupt handler
+/// Marks interrupt-handler entry.
 pub(crate) fn irq_enter() -> bool {
     if !READY.load(Ordering::Relaxed) {
         return false;
@@ -512,7 +469,7 @@ pub(crate) fn irq_enter() -> bool {
     true
 }
 
-/// The end of every interrupt handler
+/// Marks interrupt-handler exit.
 pub(crate) fn irq_exit(entered: bool) {
     if !entered {
         return;
@@ -520,16 +477,12 @@ pub(crate) fn irq_exit(entered: bool) {
     let here = this_cpu();
     let depth = here.irq_depth.fetch_sub(1, Ordering::Relaxed) - 1;
     if depth == 0 && here.preempt_count.load(Ordering::Relaxed) == 0 && resched_wanted(here) {
-        // Interrupt handlers run with interrupts masked.
         schedule_irqs_off();
     }
 }
 
-// ---------------------------------------------------------------------------
-// The switch
-// ---------------------------------------------------------------------------
 
-/// Lets another task run if there is one
+/// Runs another task if one is ready.
 pub(crate) fn schedule() {
     debug_assert!(can_block() || !STARTED.load(Ordering::Relaxed), "schedule() where blocking is not allowed");
     let irq = cpu::irq_save();
@@ -537,7 +490,7 @@ pub(crate) fn schedule() {
     cpu::irq_restore(irq);
 }
 
-/// Picks the next task and switches to it. Interrupts must be masked
+/// Picks and switches to the next task. Interrupts must be masked.
 fn schedule_irqs_off() {
     let here = this_cpu();
     here.need_resched.store(false, Ordering::Relaxed);
@@ -549,10 +502,8 @@ fn schedule_irqs_off() {
         panic!("kernel stack overflow in task {} ({})", prev.id(), prev.name());
     }
 
-    // What happens to the task that was running?
     let still_runnable = match prev.state.load(Ordering::Acquire) {
-        // It said it would sleep. That holds unless someone woke it since,
-        // which turned the state back to RUNNING.
+        // Remain runnable if a wake-up changed BLOCKING back to RUNNING.
         state::BLOCKING => prev
             .state
             .compare_exchange(state::BLOCKING, state::BLOCKED, Ordering::AcqRel, Ordering::Acquire)
@@ -578,14 +529,13 @@ fn schedule_irqs_off() {
     let next_is_idle = next.is_idle;
 
     if Arc::ptr_eq(&next, &prev) {
-        // Nothing else to run (or the only other candidate was itself).
+        // Nothing else to run.
         prev.state.store(state::RUNNING, Ordering::Release);
         rq.running = Some(prev);
         return;
     }
 
-    // `next` may have been queued by a wake-up on another CPU a moment before
-    // that CPU finished switching away from it. Its stack is not ours until it has.
+    // Wait for another CPU to finish switching away before using its stack.
     while next.on_cpu.load(Ordering::Acquire) {
         core::hint::spin_loop();
     }
@@ -602,45 +552,38 @@ fn schedule_irqs_off() {
     here.current.store(Arc::as_ptr(&next) as *mut Task, Ordering::Release);
 
     let prev_sp = prev.saved_sp.get();
-    // SAFETY: `next` is off every CPU (checked above), so its saved stack
-    // pointer is stable and was written before `on_cpu` was cleared.
+    // SAFETY: `next` is off-CPU; its saved stack pointer is stable.
     let next_sp = unsafe { *next.saved_sp.get() };
 
-    // `prev` stays alive, and with it the `saved_sp` the switch writes to,
-    // until the task that starts running releases it in `finish_switch`.
-    // SAFETY: interrupts are masked and only this CPU touches the cell.
+    // `finish_switch` releases `prev` after the next task starts.
+    // SAFETY: interrupts are masked, and only this CPU accesses the cell.
     unsafe { *here.switched_from.get() = Some(prev) };
 
-    // The lock and the extra reference must not be held across the switch: a
-    // task that never returns here (a dead one) would never release them.
+    // Avoid holding the lock across a switch that may not return.
     drop(next);
     drop(rq);
 
-    // Time slices (see above): the CPU is about to idle, so nothing should
-    // wake it; or it is about to run a task that others are waiting behind.
+    // Arm a slice timer only when other tasks are waiting.
     if next_is_idle {
         cancel_slice_timer(here);
     } else if contended {
         arm_slice_timer(here);
     }
 
-    // SAFETY: `next_sp` is a context that is not running, `prev_sp` stays
-    // valid (see above), and interrupts are masked.
+    // SAFETY: `next_sp` is off-CPU, `prev_sp` remains valid, and interrupts are masked.
     unsafe { arch::context::switch(prev_sp, next_sp) };
 
-    // Running again, as the task that was switched away from above.
     finish_switch();
 }
 
 fn finish_switch() {
     let here = this_cpu();
-    // SAFETY: interrupts are masked, and only this CPU touches the cell.
+    // SAFETY: interrupts are masked, and only this CPU accesses the cell.
     let prev = unsafe { (*here.switched_from.get()).take() };
     if let Some(prev) = prev {
-        // Its context is saved completely now, so another CPU may take it.
+        // Its context is saved, so another CPU may run it.
         prev.on_cpu.store(false, Ordering::Release);
-        // If it was dead this is the last reference, and frees the stack we
-        // are no longer on.
+        // If dead, this last reference frees the switched-out stack.
         drop(prev);
     }
 }

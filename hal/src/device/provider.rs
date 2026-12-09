@@ -1,4 +1,4 @@
-//! Providers
+//! Typed instances shared between drivers.
 
 use alloc::boxed::Box;
 use core::any::{Any, TypeId};
@@ -15,15 +15,14 @@ struct Entry {
 
 static PROVIDERS: AppendList<Entry> = AppendList::new();
 
-/// Called by a driver's probe to offer `instance` to other drivers, as
-/// belonging to `device`. Returns the instance's permanent home.
+/// Registers an instance for `device` and returns its permanent reference.
 pub fn register<T: Any + Send + Sync>(device: &'static Device, instance: T) -> &'static T {
     let instance: &'static T = Box::leak(Box::new(instance));
     PROVIDERS.push(Entry { device, type_id: TypeId::of::<T>(), instance });
     instance
 }
 
-/// The `T` that `device` offers.
+/// Gets the `T` provided by `device`.
 pub fn get<T: Any + Send + Sync>(device: &Device) -> Result<&'static T, ProbeError> {
     let wanted = TypeId::of::<T>();
     let found = PROVIDERS
@@ -40,7 +39,7 @@ pub fn get<T: Any + Send + Sync>(device: &Device) -> Result<&'static T, ProbeErr
     }
 }
 
-/// The first `T` any device offered
+/// The first `T` registered by any device.
 pub fn first<T: Any + Send + Sync>() -> Option<&'static T> {
     let wanted = TypeId::of::<T>();
     PROVIDERS

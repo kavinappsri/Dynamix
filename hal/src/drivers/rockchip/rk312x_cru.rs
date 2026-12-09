@@ -1,8 +1,5 @@
-//! RK3128, RK3126 Clock and Reset Unit (CRU) driver
-//!
-//! Referenced from the corresponding driver for linux (`drivers/clk/rockchip/clk-rk3128.c`).
-//! this does not use a usual "read-modify-write" cycle, instead using the upper 16 bits of a
-//! 32 bit write as a write mask
+//! RK3126/RK3128 clock and reset unit (CRU) driver.
+//! Uses hiword writes: the upper 16 bits select which lower bits to update.
 
 use crate::util::error::impl_error;
 use crate::driver;
@@ -37,8 +34,7 @@ const fn clkgate_con(index: usize) -> usize {
     index * 0x4 + 0xd0
 }
 
-/// Base offsets of each PLL's four-word `CON` block. Only `CPLL`/`GPLL` are currently
-/// `APLL`/`DPLL` are recorded for future drivers
+/// Base offsets of the PLL `CON` blocks. Only CPLL and GPLL are used here.
 #[allow(dead_code)]
 mod pll_base {
     #[allow(clippy::erasing_op)]
@@ -71,8 +67,7 @@ mod dclk_vop {
     pub const GATE_BIT: u32 = 1;
 }
 
-/// `mux_sclk_vop_src_p = { "cpll", "gpll", "gpll_div2", "gpll_div3" }`
-/// the parents selectable for `DCLK_VOP` (and `SCLK_VOP`) in mux order.
+/// Parent clocks for `DCLK_VOP`, in mux order.
 #[derive(Clone, Copy)]
 enum VopClockParent {
     Cpll = 0,
@@ -81,16 +76,15 @@ enum VopClockParent {
     GpllDiv3 = 3,
 }
 
-/// `ACLK_LCDC0`: `CLKGATE_CON(6)` bit 0. Derived from `aclk_vio0`, which the
-/// VIO power-domain bus divider (not this driver) controls
+/// `ACLK_LCDC0` gate; its parent rate is controlled by the VIO bus divider.
 const ACLK_LCDC0_GATE_CON: usize = clkgate_con(6);
 const ACLK_LCDC0_GATE_BIT: u32 = 0;
 
-/// `HCLK_LCDC0`: `CLKGATE_CON(6)` bit 1. Derived from `hclk_vio`.
+/// `HCLK_LCDC0` gate; derived from `hclk_vio`.
 const HCLK_LCDC0_GATE_CON: usize = clkgate_con(6);
 const HCLK_LCDC0_GATE_BIT: u32 = 1;
 
-/// Clock identifiers this driver currently recognizes
+/// Clock identifiers supported by this driver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Rk3126Clock {
@@ -111,16 +105,14 @@ impl Rk3126Cru {
         Self { regs }
     }
 
-    /// Performs a hiword-masked write: updates only the bits covered by
-    /// `mask` (already positioned at `shift`) to `value`
+    /// Writes `value` to the masked field at `offset`.
     fn write_masked(&self, offset: usize, shift: u32, mask: u32, value: u32) {
         let field = (value & mask) << shift;
         let write_mask = mask << (shift + 16);
         self.regs.write32(offset, field | write_mask);
     }
 
-    /// Reads back the rate of one of the four onboard PLLs by decoding its
-    /// `FBDIV`/`REFDIV`/`POSTDIV1`/`POSTDIV2` fields.
+    /// Reads a PLL rate from its divider fields.
     fn pll_rate_hz(&self, base: usize) -> Result<u32, ClockError> {
         let con0 = self.regs.read32(base + pll_con(0));
         let con1 = self.regs.read32(base + pll_con(1));
@@ -128,10 +120,7 @@ impl Rk3126Cru {
         let dsmpd = (con1 >> PLLCON1_DSMPD_SHIFT) & 0x01;
 
         if dsmpd == 0 {
-            // Fractional mode: FRAC (PLLCON2) would need to factor in too.
-            // No boot path on this platform is expected to leave a PLL in
-            // fractional mode, so treat it as unsupported rather than
-            // silently mis-reporting the rate.
+            // Fractional mode also requires the unhandled `PLLCON2.FRAC` field.
             return Err(ClockError::UnreachableRate);
         };
 
@@ -144,15 +133,14 @@ impl Rk3126Cru {
             return Err(ClockError::ParentUnavailable);
         }
 
-        // vco = OSC_HZ * fbdiv / refdiv; output = vco / postdiv1 / postdiv2.
-        // Widen to u64 for the multiply so a large fbdiv can't overflow.
+        // Widen the VCO calculation to avoid overflow.
         let vco_hz = (OSC_HZ as u64) * (fbdiv as u64) / (refdiv as u64);
         let output_hz = vco_hz / (postdiv1 as u64) / (postdiv2 as u64);
 
         u32::try_from(output_hz).map_err(|_| ClockError::UnreachableRate)
     }
 
-    /// Returns the rate of the parent
+    /// Returns a parent clock's rate.
     fn vop_parent_rate_hz(&self, parent: VopClockParent) -> Result<u32, ClockError> {
         match parent {
             VopClockParent::Cpll => self.pll_rate_hz(pll_base::CPLL),
@@ -162,8 +150,7 @@ impl Rk3126Cru {
         }
     }
 
-    /// Picks the parent/divider pair for `DCLK_VOP` that reaches closest to
-    /// `hz` without exceeding it, preferring CPLL first
+    /// Selects the closest `DCLK_VOP` rate not above `hz`, preferring CPLL.
     fn best_dclk_vop_divider(&self, hz: u32) -> Result<(VopClockParent, u32, u32), ClockError> {
         const CANDIDATES: [VopClockParent; 4] = [
             VopClockParent::Cpll,
@@ -182,16 +169,14 @@ impl Rk3126Cru {
                 continue;
             }
 
-            // 8-bit divider field means the true divisor is div_field + 1,
-            // in [1, 256].
+            // The 8-bit field stores divisor minus one, giving divisors 1–256.
             let divisor = (parent_hz / hz).clamp(1, 256);
             let achieved_hz = parent_hz / divisor;
 
             let is_better = match best {
                 None => true,
                 Some((_, _, best_hz)) => {
-                    // Prefer the candidate that doesn't exceed the target if
-                    // one exists, then the one closest to it.
+                    // Prefer a rate at or below the target, then the closest rate.
                     let candidate_over = achieved_hz > hz;
                     let best_over = best_hz > hz;
                     match (candidate_over, best_over) {
@@ -216,7 +201,7 @@ impl Rk3126Cru {
     pub fn enable(&self, clock: Rk3126Clock) -> Result<(), ClockError> {
         match clock {
             Rk3126Clock::DclkVop => {
-                // GFLAGS on this family is CLK_GATE_SET_TO_DISABLE: 0 ungates.
+                // This family uses CLK_GATE_SET_TO_DISABLE, so zero ungates.
                 self.write_masked(dclk_vop::GATE_CON, dclk_vop::GATE_BIT, 0x1, 0);
             }
             Rk3126Clock::AclkLcdc0 => {
@@ -261,7 +246,7 @@ impl Rk3126Cru {
                     dclk_vop::MUX_MASK,
                     parent as u32,
                 );
-                // Register field stores divisor - 1 (divide-by-(n+1)).
+                // The field stores divisor minus one.
                 self.write_masked(
                     dclk_vop::SEL_CON,
                     dclk_vop::DIV_SHIFT,
@@ -276,7 +261,7 @@ impl Rk3126Cru {
         }
     }
 
-    /// The rate `clock` runs at now.
+    /// Returns the current rate of `clock`.
     pub fn get_rate(&self, clock: Rk3126Clock) -> Result<u32, ClockError> {
         match clock {
             Rk3126Clock::DclkVop => {

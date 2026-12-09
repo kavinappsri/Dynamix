@@ -13,11 +13,10 @@ pub fn image_bounds() -> Option<(usize, usize)> {
     Some((base, base + size))
 }
 
-/// Moves onto the kernel's boot stack and continues into `the kernel entry point`.
+/// Moves to the kernel boot stack and continues to the kernel entry point.
 ///
 /// # Safety
-/// Boot Services must have exited, interrupts must be masked, and `boot`
-/// must be complete.
+/// Boot Services must have exited, interrupts must be masked, and `boot` must be complete.
 pub unsafe fn enter_kernel(boot: &mut BootInfo<'static>) -> ! {
     // SAFETY: upheld by the caller.
     unsafe { stack::switch_and_call(boot, stage2) }
@@ -33,8 +32,7 @@ unsafe extern "efiapi" fn stage2(boot: *mut BootInfo<'static>) -> ! {
         // SAFETY: `prepared` was just built for this image.
         Ok(prepared) => unsafe { paging::activate(prepared, higher_half_entry) },
         Err(_) => {
-            // CR3 was not touched, so firmware's mappings (and the
-            // framebuffer) are still live: paint red and stop.
+            // CR3 is unchanged, so firmware mappings and the framebuffer remain available.
             // SAFETY: stored just above.
             if let Some(framebuffer) = unsafe { crate::boot::stored() }.framebuffer {
                 framebuffer.fill(0x00_FF_00_00);

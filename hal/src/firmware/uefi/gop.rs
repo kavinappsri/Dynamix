@@ -1,7 +1,4 @@
-//! Graphics Output Protocol (GOP) discovery.
-//!
-//! Only valid before `ExitBootServices`. The mode firmware already selected is
-//! kept; choosing a better one is future polish.
+//! Reads the firmware-selected Graphics Output Protocol (GOP) mode.
 
 use crate::util::error::impl_error;
 use core::ffi::c_void;
@@ -10,21 +7,20 @@ use core::ptr;
 use super::types::{self, EfiBootServices, EfiGraphicsOutputProtocol};
 use crate::firmware::framebuffer::{FirmwareFramebuffer, PixelFormat};
 
-/// Errors that can occur while locating or reading the GOP.
+/// GOP lookup and mode errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GopError {
-    /// `LocateProtocol` did not find a GOP handle
+    /// `LocateProtocol` found no GOP.
     NotFound,
     /// `LocateProtocol` returned an error status other than not-found.
     LocateFailed,
-    /// The GOP's `mode` or `mode.info` pointer was null despite a success
+    /// GOP returned a null `mode` or `mode.info` pointer.
     NullMode,
-    /// The GOP exists but exposes no linear framebuffer (`BltOnly`, or a
-    /// null base address), so the kernel cannot draw to it directly.
+    /// GOP has no accessible linear framebuffer.
     NoLinearFramebuffer,
-    /// The framebuffer uses a bitmask layout that we currently do not support
+    /// Unsupported framebuffer bitmask layout.
     UnsupportedPixelFormat,
-    /// The reported geometry does not fit the reported framebuffer size.
+    /// Reported geometry exceeds the framebuffer size.
     InconsistentGeometry,
 }
 
@@ -50,11 +46,10 @@ impl GopError {
     }
 }
 
-/// Locates the Graphics Output Protocol via `LocateProtocol` and reads back
-/// its current mode's framebuffer.
+/// Reads the current GOP mode's framebuffer.
 ///
 /// # Safety
-/// `boot_services` must be valid 
+/// `boot_services` must be valid (Boot Services not yet exited).
 pub unsafe fn locate_gop(boot_services: *mut EfiBootServices) -> Result<FirmwareFramebuffer, GopError> {
     let mut interface: *mut c_void = ptr::null_mut();
 

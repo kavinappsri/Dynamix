@@ -1,4 +1,4 @@
-//! kernel runtime
+//! Kernel runtime services.
 
 pub mod fault;
 pub mod interrupts;

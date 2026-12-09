@@ -1,10 +1,5 @@
-//! 32-bit Arm kernel-stack switching, the architecture half of `runtime::sched`.
-//!
-//! A task that is not running is just a stack pointer. At it sit the AAPCS
-//! callee-saved registers `r4`-`r11`, plus `r12` (scratch, saved only to keep
-//! the frame 8-byte sized) and `lr`, the resume address. The target is
-//! soft-float, so there is no FP state to carry. Interrupts push all of their
-//! own state onto the stack of whatever was running (see `vectors.s`).
+//! ARMv7 task switching saves the AAPCS callee-saved registers.
+//! IRQ frames use the active task's stack.
 
 use core::arch::global_asm;
 
@@ -36,35 +31,31 @@ unsafe extern "C" {
     fn dynamix_armv7_switch(prev_sp: *mut usize, next_sp: usize);
 }
 
-/// Saves the running task's context on its stack, stores the resulting stack
-/// pointer in `*prev_sp`, and resumes the context whose stack pointer is
-/// `next_sp`. Returns when something switches back to the saved context.
+/// Saves the current context to its stack and resumes `next_sp`.
+/// Returns when this context resumes.
 ///
 /// # Safety
-/// `next_sp` must come from [`init_stack`] or from an earlier `*prev_sp` of a
-/// context that is not running anywhere, and `prev_sp` must stay valid until
-/// then. Interrupts must be masked.
+/// `next_sp` must come from [`init_stack`] or a saved, non-running context.
+/// `prev_sp` must remain valid until this context resumes. Interrupts must be masked.
 #[inline(never)]
 pub unsafe fn switch(prev_sp: *mut usize, next_sp: usize) {
     // SAFETY: forwarded to the caller.
     unsafe { dynamix_armv7_switch(prev_sp, next_sp) }
 }
 
-/// Lays out a stack so the first [`switch`] to it starts `entry`. `stack_top`
-/// is the end of the stack memory. Returns the stack pointer to hand to
-/// [`switch`].
+/// Prepares a stack so the first [`switch`] to it starts `entry` and returns
+/// the stack pointer to pass to [`switch`].
 ///
 /// # Safety
-/// `stack_top` must be the end of a writable region large enough for the
-/// initial frame (40 bytes) plus whatever `entry` uses.
+/// `stack_top` must end a writable region large enough for the initial frame
+/// (40 bytes) and `entry`'s stack use.
 pub unsafe fn init_stack(stack_top: usize, entry: Entry) -> usize {
     let sp = (stack_top & !0x7) - FRAME_BYTES;
     for i in 0..FRAME_BYTES / 4 {
-        // SAFETY: inside the region the caller vouched for; zeroes every
-        // saved register, so `r11` is 0 (the end of the frame chain).
+        // SAFETY: inside the caller-provided region; zeroing makes r11 end the frame chain.
         unsafe { (sp as *mut usize).add(i).write(0) };
     }
-    // SAFETY: as above.
+    // SAFETY: inside the caller-provided region.
     unsafe { ((sp + LR_OFFSET) as *mut usize).write(entry as usize) };
     sp
 }

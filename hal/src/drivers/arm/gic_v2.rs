@@ -1,8 +1,5 @@
-//! ARM Generic Interrupt Controller v2 (GIC-400, Cortex-A15/A7 GIC).
-//!
-//! Interrupt ids: 0-15 are SGIs (software generated, used here for
-//! self/cross-core IPIs), 16-31 PPIs (per-core: generic timer, ...), 32+ SPIs
-//! (shared peripherals, i.e. most devices).
+//! ARM Generic Interrupt Controller v2 (GIC-400, Cortex-A15/A7).
+//! IDs 0–15 are SGIs, 16–31 PPIs, and 32+ SPIs.
 
 use crate::driver;
 use crate::device::driver::{Match, ProbeError};
@@ -34,7 +31,7 @@ const GICC_EOIR: usize = 0x10;
 const FIRST_SPECIAL_ID: u32 = 1020;
 const SGI_COUNT: u32 = 16;
 const FIRST_SPI: u32 = 32;
-/// Default priority for everything: middle of the road, below the PMR mask.
+/// Default interrupt priority, below the PMR threshold.
 const DEFAULT_PRIORITY: u32 = 0xA0;
 const PRIORITY_MASK: u32 = 0xF0;
 
@@ -43,7 +40,7 @@ pub struct GicV2 {
     distributor: Mmio,
     cpu_interface: Mmio,
     irq_count: u32,
-    /// Serialises the read-modify-write registers (config, targets).
+    /// Serializes read-modify-write access to configuration and target registers.
     rmw: IrqSpinLock<()>,
 }
 
@@ -56,14 +53,12 @@ impl GicV2 {
         }
     }
 
-    /// Brings the distributor up with everything masked and routed to the
-    /// calling core.
+    /// Initializes the distributor with interrupts masked and routed to this core.
     fn init_distributor(&self) {
         let d = self.distributor;
         d.write32(GICD_CTLR, 0);
 
-        // SPIs: default priority, targeted at the calling core, level
-        // triggered, disabled. (ITARGETSR0 reads back the calling core's mask.)
+        // Route SPIs to this core; initialize them level-triggered and disabled.
         let target = d.read32(GICD_ITARGETSR) & 0xFF;
         let target_word = target * 0x0101_0101;
         let mut id = FIRST_SPI;
@@ -94,8 +89,7 @@ impl InterruptController for GicV2 {
 
     fn init_this_cpu(&self) -> Result<(), IrqError> {
         let d = self.distributor;
-        // The SGI/PPI registers are banked per core: mask them all and set
-        // priorities for this core.
+        // SGI/PPI registers are banked per core.
         d.write32(GICD_ICENABLER, u32::MAX);
         for word in 0..(FIRST_SPI as usize / 4) {
             d.write32(GICD_IPRIORITYR + word * 4, DEFAULT_PRIORITY * 0x0101_0101);
@@ -110,7 +104,7 @@ impl InterruptController for GicV2 {
 
     fn enable(&self, irq: Irq) -> Result<(), IrqError> {
         let id = self.check(irq)?;
-        // Write-1-to-set: no read-modify-write, no lock needed.
+        // Write-one-to-set; no read-modify-write is needed.
         self.distributor.write32(GICD_ISENABLER + (id as usize / 32) * 4, 1 << (id % 32));
         Ok(())
     }
@@ -123,8 +117,7 @@ impl InterruptController for GicV2 {
 
     fn configure(&self, irq: Irq, trigger: Trigger, polarity: Polarity) -> Result<(), IrqError> {
         let id = self.check(irq)?;
-        // SGIs are fixed edge. The GIC only does active-high / rising-edge:
-        // an inverted line has to be fixed at its source.
+        // SGIs are fixed edge-triggered; the GIC supports active-high only.
         if id < SGI_COUNT || polarity == Polarity::ActiveLow {
             return Err(IrqError::Unsupported);
         }
@@ -140,10 +133,8 @@ impl InterruptController for GicV2 {
         Ok(())
     }
 
-    /// `<type number flags>`: type 0 is a shared peripheral interrupt (SPI,
-    /// numbered from 32), type 1 a per-core one (PPI, from 16). The low four
-    /// bits of `flags` give the signalling; the rest (a PPI's core mask) are
-    /// not a property of the line.
+    /// Decodes `<type number flags>` cells. Type 0 is an SPI, type 1 a PPI;
+    /// the low four flag bits specify polarity and trigger mode.
     fn translate(&self, cells: &[u32]) -> Result<IrqSpec, IrqError> {
         let &[kind, number, flags] = cells else {
             return Err(IrqError::Unsupported);
@@ -169,7 +160,7 @@ impl InterruptController for GicV2 {
 
     fn set_affinity(&self, irq: Irq, cpu: CpuId) -> Result<(), IrqError> {
         let id = self.check(irq)?;
-        // Only SPIs are routable; the GICv2 target list is 8 cores wide.
+        // Only SPIs are routable, and the target list supports eight cores.
         if id < FIRST_SPI || cpu.0 >= 8 {
             return Err(IrqError::Unsupported);
         }
@@ -185,12 +176,12 @@ impl InterruptController for GicV2 {
     fn acknowledge(&self, _cpu_vector: Option<u32>) -> Option<Claim> {
         let iar = self.cpu_interface.read32(GICC_IAR);
         let id = iar & 0x3FF;
-        // 1022/1023: nothing pending (spurious); no EOI for these.
+        // IDs 1022 and 1023 are spurious and must not be EOI'd.
         (id < FIRST_SPECIAL_ID).then_some(Claim { irq: Irq(id), raw: iar })
     }
 
     fn end_of_interrupt(&self, claim: Claim) {
-        // Needs the whole IAR value: for an SGI it carries the sending core.
+        // Preserve the IAR value; SGIs encode the sending core in it.
         self.cpu_interface.write32(GICC_EOIR, claim.raw);
     }
 
@@ -202,14 +193,14 @@ impl InterruptController for GicV2 {
         if irq.0 >= SGI_COUNT {
             return Err(IrqError::Unsupported);
         }
-        // TargetListFilter 0b10: only the requesting core.
+        // TargetListFilter 0b10 targets only this core.
         self.distributor.write32(GICD_SGIR, (0b10 << 24) | irq.0);
         Ok(())
     }
 }
 
 fn probe(dev: &'static Device) -> Result<(), ProbeError> {
-    // `reg` lists the distributor first and the CPU interface second.
+    // `reg` lists the distributor, then the CPU interface.
     let distributor = dev.mem(0)?.mmio();
     let cpu_interface = dev.mem(1)?.mmio();
 

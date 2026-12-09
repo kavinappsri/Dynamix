@@ -1,5 +1,3 @@
-//! Boot-time exercise of the kernel heap.
-
 use alloc::alloc::{Layout, alloc, dealloc};
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -11,7 +9,6 @@ use hal::mem::heap::KernelHeap;
 use hal::mem::pmm;
 
 pub fn run(heap: &KernelHeap) -> Result<(), &'static str> {
-    // Start from a trimmed heap so the leak check at the end compares like with like.
     heap.trim();
     let frames_before = pmm::stats().map_err(|_| "PMM not ready")?.frames_free;
     let stats_before = heap.stats();
@@ -23,7 +20,7 @@ pub fn run(heap: &KernelHeap) -> Result<(), &'static str> {
         assert_eq!(*boxed, 0xDEAD_BEEF, "heap: Box round trip");
     }
 
-    // A Vec that grows from the smallest size class through the large tier.
+    // growing vec
     {
         let mut values: Vec<u32> = Vec::new();
         for i in 0..100_000u32 {
@@ -41,7 +38,7 @@ pub fn run(heap: &KernelHeap) -> Result<(), &'static str> {
         assert!(big.iter().all(|&b| b == 0xA5), "heap: 5 MiB block contents");
     }
 
-    // Strings and formatting.
+    // strings and formatting.
     {
         let mut text = String::new();
         for i in 0..500 {
@@ -51,7 +48,7 @@ pub fn run(heap: &KernelHeap) -> Result<(), &'static str> {
         assert!(text.starts_with("0,1,2,") && text.ends_with("499,"), "heap: String contents");
     }
 
-    // Many small nodes, partly freed again.
+    // many small nodes, partly freed again.
     {
         let mut map = BTreeMap::new();
         for i in 0..2000u32 {
@@ -66,7 +63,7 @@ pub fn run(heap: &KernelHeap) -> Result<(), &'static str> {
         assert_eq!(map.get(&1999).map(String::as_str), Some("value 1999"), "heap: BTreeMap lookup");
     }
 
-    // Over-aligned requests, small and page sized.
+    // over-aligned requests
     for align in [16usize, 64, 256, 2048, 4096] {
         let layout = Layout::from_size_align(100, align).unwrap();
         // SAFETY: the layout has a non-zero size and the block is freed with it.
@@ -80,7 +77,7 @@ pub fn run(heap: &KernelHeap) -> Result<(), &'static str> {
         }
     }
 
-    // Everything was freed, so after a trim the PMM must have all its frames back.
+    // everything was freed, so after a trim the PMM must have all its frames back.
     heap.trim();
     let stats_after = heap.stats();
     if stats_after.small_live_bytes != stats_before.small_live_bytes { return Err("heap: small blocks leaked") }

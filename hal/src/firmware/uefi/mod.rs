@@ -1,4 +1,4 @@
-//! UEFI
+//! UEFI boot services and protocols.
 
 pub mod config_table;
 pub mod console;

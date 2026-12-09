@@ -11,7 +11,7 @@ pub const BOOT_STACK_SIZE: usize = 128 * 1024;
 #[repr(C, align(4096))]
 struct BootStack(UnsafeCell<[u8; BOOT_STACK_SIZE]>);
 
-// SAFETY: the stack is only ever used by the one core that runs `the kernel entry point`.
+// SAFETY: only the core running the kernel entry point uses this stack.
 unsafe impl Sync for BootStack {}
 
 static BOOT_STACK: BootStack = BootStack(UnsafeCell::new([0; BOOT_STACK_SIZE]));
@@ -27,7 +27,8 @@ pub type StackEntry = unsafe extern "efiapi" fn(*mut BootInfo<'static>) -> !;
 /// Points `rsp` at `top` and calls `entry(arg)` there.
 ///
 /// # Safety
-/// See function definition
+/// `top` must end writable stack space for the call and its callee. `entry`
+/// must be executable with the UEFI ABI, and `arg` must be valid for it.
 pub unsafe fn call_on_stack(top: usize, entry: usize, arg: usize) -> ! {
     unsafe {
         asm!(
@@ -47,7 +48,7 @@ pub unsafe fn call_on_stack(top: usize, entry: usize, arg: usize) -> ! {
 /// Switches to the boot stack and calls `entry(arg)` on it.
 ///
 /// # Safety
-/// See function definition
+/// `arg` must point to a valid, initialized `BootInfo` for the duration of the call.
 pub unsafe fn switch_and_call(arg: *mut BootInfo<'static>, entry: StackEntry) -> ! {
     unsafe { call_on_stack(stack_top(), entry as usize, arg as usize) }
 }

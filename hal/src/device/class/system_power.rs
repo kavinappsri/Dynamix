@@ -1,4 +1,4 @@
-//! Whatever can turn the machine off: PSCI on ARM, ACPI sleep state S5 on x86.
+//! System power control: PSCI on ARM and ACPI S5 on x86.
 
 use alloc::boxed::Box;
 
@@ -19,12 +19,12 @@ pub fn primary() -> Option<&'static dyn SystemPower> {
     SYSTEM_POWER.primary()
 }
 
-/// Every system power controller that was bound, in the order they were bound.
+/// Bound system power controllers, in registration order.
 pub fn iter() -> Iter<Entry<dyn SystemPower>> {
     SYSTEM_POWER.iter()
 }
 
-/// Called by a driver's probe to hand over the controller it started on `device`.
+/// Registers the controller started on `device` by a driver's probe.
 pub fn register(device: &'static Device, power: impl SystemPower + 'static) -> &'static dyn SystemPower {
     let power: &'static dyn SystemPower = Box::leak(Box::new(power));
     SYSTEM_POWER.register(device, power);

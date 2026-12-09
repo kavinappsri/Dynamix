@@ -1,8 +1,5 @@
-//! Aarch64 post-boot mmu support
-//!
-//! On Demand mapping of additional physical memory. Can be mapped as both
-//! device or normal
-//! TODO: Replace Bump allocator
+//! AArch64 post-boot mappings for normal and device memory.
+//! TODO: Replace the bump allocator.
 
 use crate::mem::addr::{PhysAddr, PhysRange};
 use crate::mem::mmu::MmuError;
@@ -23,7 +20,7 @@ static TABLE_REGION_END: AtomicU64 = AtomicU64::new(0);
 static MMU_STATE_READY: AtomicU64 = AtomicU64::new(0);
 
 
-/// Number of 8-byte descriptors per table (4KB table / 8 bytes each).
+/// Descriptors per 4 KiB table.
 const ENTRIES_PER_TABLE: usize = 512;
 
 /// L2 block descriptor byte size (4KB granule, level 2).
@@ -39,36 +36,31 @@ const DESC_VALID: u64 = 1 << 0;
 /// Bit 1: 1 = table descriptor (L1/L2) or page descriptor (L3).
 ///        0 = block descriptor (L1/L2 only).
 const DESC_TABLE_OR_PAGE: u64 = 1 << 1;
-/// Access flag - must be set or every first access takes an Access Flag fault
+/// Access flag; required to avoid an access-flag fault on first access.
 const DESC_AF: u64 = 1 << 10;
-/// Shareability: inner-shareable, required for cache coherency across
-/// cores on normal memory.
+/// Inner-shareable for cache coherency across cores.
 const DESC_SH_INNER: u64 = 0b11 << 8;
-/// MAIR index 0 (programmed by boot.s's _mmu_init): normal,
-/// write-back cacheable memory.
+/// MAIR index 0: normal write-back memory.
 const ATTR_IDX_NORMAL: u64 = 0 << 2;
-/// MAIR index 1: device memory (nGnRnE), used for MMIO mappings.
+/// MAIR index 1: nGnRnE device memory for MMIO.
 const ATTR_IDX_DEVICE: u64 = 1 << 2;
-/// MAIR index 2: Normal non-cacheable memory
+/// MAIR index 2: normal non-cacheable memory.
 const ATTR_IDX_DEVICE_NC: u64 = 2 << 2;
 
-/// Converts a higher-half kernel address to its physical address.
-///
-/// Translation-table descriptors always contain physical addresses, even
-/// though Rust accesses the tables through their higher-half virtual mapping.
+/// Converts a higher-half kernel address to physical.
 #[inline]
 fn to_phys(address: u64) -> u64 {
     address.wrapping_sub(KERNEL_VIRTUAL_OFFSET.load(Ordering::Relaxed))
 }
 
 
-/// A single page-table page: 512 x 8-byte descriptors, 4KB total.
+/// A 4 KiB page-table page.
 #[repr(C, align(4096))]
 struct Table([u64; ENTRIES_PER_TABLE]);
 
 
 
-/// Bump allocator over .devicetables region
+/// Bump allocator for `.devicetables`.
 struct TableBumpAllocator {
     next: *mut Table,
     end: *mut Table,
@@ -88,7 +80,7 @@ impl TableBumpAllocator {
     }
 }
 
-/// Memory type for a mapping
+/// Memory type for a mapping.
 pub enum MemType {
     Normal,
     NormalNonCacheable,
@@ -105,7 +97,7 @@ impl MemType {
     }
 }
 
-/// Maps `[phys_start, phys_start + len)` to `[virt_start, virt_start + len)`
+/// Maps `[phys_start, phys_start + len)` to `[virt_start, virt_start + len)`.
 fn map_range(
     root: &mut Table,
     alloc: &mut TableBumpAllocator,
@@ -144,8 +136,7 @@ fn map_range(
     Ok(())
 }
 
-/// Returns the next-level table pointed to by `parent.0[idx]`, allocating
-/// and installing a fresh one if that entry is not yet a valid table
+/// Returns the next-level table at `parent.0[idx]`, allocating it if absent.
 fn table_at_or_alloc<'a>(
     parent: &mut Table,
     idx: usize,
@@ -191,43 +182,27 @@ pub fn init() -> Result<(), MmuError> {
     Ok(())
 }
 
-/// Identity-maps `len` bytes of ordinary (cacheable) memory starting at
-/// the physical address `phys` -- for RAM regions that are not the
-/// kernel's own image and were not covered by the boot-time mapping
-/// (`_mmu_init`'s fixed 32MB window) which the bootloader can place
-/// anywhere in RAM.
-///
-/// # Errors
-/// Returns [`MmuError::MmuNotReady`] if called before [`init`], or
-/// [`MmuError::OutOfTableSpace`] if the reserved `.devicetables`
-/// region is exhausted.
+/// Identity-maps `len` bytes of cacheable memory starting at `phys`.
 fn map_normal_raw(phys: u64, len: u64) -> Result<(), MmuError> {
     map_impl(phys, len, MemType::Normal)
 }
 
-/// Identity-maps `len` bytes of Normal, non-cacheable memory starting at
-/// the physical address `phys`
-///
-/// # Errors
-/// Returns [`MmuError::MmuNotReady`] if called before [`init`], or
-/// [`MmuError::OutOfTableSpace`] if the reserved `.devicetables`
-/// region is exhausted.
+/// Identity-maps `len` bytes of non-cacheable memory starting at `phys`.
 fn map_normal_nc_raw(phys: u64, len: u64) -> Result<(), MmuError> {
     map_impl(phys, len, MemType::NormalNonCacheable)
 }
 
-/// Identity-maps `len` bytes of device (MMIO) memory starting at the
-/// physical address `phys`
+/// Identity-maps `len` bytes of device memory starting at `phys`.
 fn map_device_raw(phys: u64, len: u64) -> Result<(), MmuError> {
     map_impl(phys, len, MemType::Device)
 }
 
-/// Changes an already mapped area to normal, non cacheable memory
+/// Changes an existing mapping to non-cacheable memory.
 fn remap_normal_nc_raw(phys: u64, len: u64) -> Result<(), MmuError> {
     remap_impl(phys, len, MemType::NormalNonCacheable)
 }
 
-/// Changes an already mapped area to normal memory
+/// Changes an existing mapping to normal memory.
 fn remap_normal_raw(phys: u64, len: u64) -> Result<(), MmuError> {
     remap_impl(phys, len, MemType::Normal)
 }
@@ -289,8 +264,7 @@ fn remap_impl(phys: u64, len: u64, mem_type: MemType) -> Result<(), MmuError> {
     Ok(())
 }
 
-/// Walks `[start, start + len)` (identity VA == PA, matching `map_range`),
-/// updating attribute bits on existing valid entries only.
+/// Changes attributes on valid entries in the identity-mapped range.
 fn remap_range(root: &mut Table, alloc: &mut TableBumpAllocator, start: u64, len: u64, mem_type: MemType, ) -> Result<(), MmuError> {
     let new_attr_bits = mem_type.descriptor_bits();
 
@@ -322,7 +296,7 @@ fn remap_range(root: &mut Table, alloc: &mut TableBumpAllocator, start: u64, len
                 continue;
             }
 
-            // Partial coverage: demote this block to an L3 table
+            // Split the block when only part of it is being remapped.
             let old_attr_bits = l2_entry & ATTR_MASK;
             let l3_table = alloc.alloc_table().ok_or(MmuError::OutOfTableSpace)?;
 
@@ -350,7 +324,6 @@ fn remap_range(root: &mut Table, alloc: &mut TableBumpAllocator, start: u64, len
             offset += span_in_block;
 
         } else {
-            // Already a table
             let table_ptr = (l2_entry & 0x0000_FFFF_FFFF_F000) as *mut Table;
             let l3_table = unsafe { &mut *table_ptr };
             let l3_idx = ((va >> 12) & 0x1FF) as usize;
@@ -366,8 +339,7 @@ fn remap_range(root: &mut Table, alloc: &mut TableBumpAllocator, start: u64, len
     Ok(())
 }
 
-/// Returns the next-level table pointed to by `parent.0[idx]` if it is
-/// already a valid table descriptor, or `None` if that entry is invalid.
+/// Returns the next-level table if `parent.0[idx]` is a valid table descriptor.
 fn existing_table_at<'a>(parent: &Table, idx: usize) -> Option<&'a mut Table> {
     let entry = parent.0[idx];
     if entry & DESC_VALID == 0 {
@@ -442,7 +414,6 @@ pub fn kernel_image_range() -> PhysRange {
         static _kernel_vma_end: u8;
     }
 
-    // This unsafe is actually needed, removing it will raise errors.
     #[allow(unused_unsafe)]
     let (start, end) = unsafe { ((&raw const _kernel_vma_start) as usize, (&raw const _kernel_vma_end) as usize) };
     PhysRange::from_bounds(PhysAddr::new(va_to_pa(start)), PhysAddr::new(va_to_pa(end)))

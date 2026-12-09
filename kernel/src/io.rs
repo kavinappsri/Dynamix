@@ -8,7 +8,7 @@ pub trait OutputStream: Sync {
     /// Writes one byte.
     fn write_byte(&self, byte: u8);
 
-    /// Writes a UTF-8 string
+    /// Writes a string
     fn write_str(&self, text: &str) {
         for byte in text.bytes() {
             self.write_byte(byte);
@@ -22,7 +22,7 @@ pub trait InputStream: Sync {
     fn read_byte(&self) -> u8;
 }
 
-/// A HAL serial port as a stream: both input and output.
+/// A HAL serial port as a stream
 #[derive(Clone, Copy)]
 pub struct SerialStream<'a>(pub &'a dyn Serial);
 
@@ -68,7 +68,6 @@ impl OutputStream for Broadcast<'_> {
     }
 }
 
-/// Adapts an [`OutputStream`] to [`core::fmt::Write`], for `write!` and `writeln!`.
 pub struct StreamWriter<'a>(pub &'a dyn OutputStream);
 
 impl fmt::Write for StreamWriter<'_> {

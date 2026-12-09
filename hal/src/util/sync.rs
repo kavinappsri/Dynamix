@@ -1,4 +1,4 @@
-//! Small synchronization primitives for statically allocated drivers.
+//! synchronization primitives 
 
 use core::{
     cell::UnsafeCell,
@@ -6,7 +6,7 @@ use core::{
     sync::atomic::{AtomicU8, Ordering},
 };
 
-/// A value initialized once and then shared for the remainder of the boot.
+/// A value initialized once, then shared for the remainder of lifetime
 pub struct StaticCell<T> {
     state: AtomicU8,
     value: UnsafeCell<MaybeUninit<T>>,
@@ -42,8 +42,7 @@ impl<T> StaticCell<T> {
             Err(_) => unreachable!(),
         }
 
-        // SAFETY: state 2 is stored after the value is written. Acquire loads
-        // above synchronize competing initializers before this reference forms.
+        // SAFETY: state 2 is stored after the value is written.
         unsafe { (&*self.value.get()).assume_init_ref() }
     }
 
@@ -58,14 +57,6 @@ impl<T> StaticCell<T> {
 }
 
 /// A minimal spinlock.
-///
-/// It does not mask interrupts: locking it in code that an interrupt handler
-/// can also reach, on the same core, deadlocks. Use [`IrqSpinLock`] for any
-/// lock an interrupt handler may take.
-///
-/// It does disable preemption while held. The scheduler can otherwise switch
-/// away from the holder (on a timer tick) to a task that then spins on the
-/// lock for good. A task must therefore never block while holding one.
 pub struct SpinLock<T> {
     locked: AtomicU8,
     value: UnsafeCell<T>,
@@ -82,8 +73,6 @@ impl<T> SpinLock<T> {
     }
 
     pub fn lock(&self) -> SpinLockGuard<'_, T> {
-        // Before spinning, not after: a task preempted while it spins would
-        // otherwise come back holding the lock with preemption still on.
         crate::runtime::sched::preempt_disable();
         self.lock_raw(true)
     }
@@ -103,10 +92,7 @@ impl<T> SpinLock<T> {
         }
     }
 
-    /// Spins for the lock. `preempt` says the guard has to re-enable
-    /// preemption when it drops (the caller already disabled it); an
-    /// [`IrqSpinLock`] passes `false` because masked interrupts already keep
-    /// the scheduler out.
+    /// Spins for the lock.
     fn lock_raw(&self, preempt: bool) -> SpinLockGuard<'_, T> {
         while self
             .locked
@@ -119,7 +105,7 @@ impl<T> SpinLock<T> {
         SpinLockGuard { lock: self, preempt }
     }
 
-    /// [`try_lock`](Self::try_lock) without the preemption accounting.
+    /// [`try_lock`] without preemption accounting.
     fn try_lock_raw(&self) -> Option<SpinLockGuard<'_, T>> {
         self.locked
             .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
@@ -168,8 +154,7 @@ impl<T> IrqSpinLock<T> {
         Self { inner: SpinLock::new(value) }
     }
 
-    /// Masks interrupts, then takes the lock. The previous interrupt state is
-    /// restored when the guard drops.
+    /// Masks interrupts, then takes the lock
     pub fn lock(&self) -> IrqSpinLockGuard<'_, T> {
         let state = crate::arch::cpu::irq_save();
         IrqSpinLockGuard {
@@ -178,7 +163,7 @@ impl<T> IrqSpinLock<T> {
         }
     }
 
-    /// Like [`lock`](Self::lock), but gives up if the lock is taken.
+    /// Like [`lock`], but gives up if the lock is taken.
     pub fn try_lock(&self) -> Option<IrqSpinLockGuard<'_, T>> {
         let state = crate::arch::cpu::irq_save();
         match self.inner.try_lock_raw() {

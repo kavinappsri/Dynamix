@@ -1,7 +1,4 @@
-//! The PC's keyboard controller (i8042): the keyboard port.
-//!
-//! This driver is planned to be split into its i8042 and keyboard drivers in the near future. for now
-//! its one.
+//! PC i8042 keyboard driver.
 
 use alloc::boxed::Box;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -39,14 +36,14 @@ const CONFIG_TRANSLATION: u8 = 1 << 6;
 /// Keyboard command: start sending scancodes.
 const KEYBOARD_ENABLE_SCANNING: u8 = 0xF4;
 
-/// Status polls before giving up on the controller
+/// Status polls before giving up on the controller.
 const POLL_LIMIT: u32 = 50_000;
-/// Most bytes one drain reads, so a stuck status bit cannot hang an interrupt.
+/// Maximum bytes read per drain.
 const DRAIN_LIMIT: usize = 64;
-/// Events kept for a reader that is slow to come.
+/// Buffered keyboard events.
 const EVENT_QUEUE_SIZE: usize = 64;
 
-/// Where a multi-byte scancode sequence is.
+/// State of a multi-byte scancode sequence.
 #[derive(Clone, Copy)]
 enum Prefix {
     None,
@@ -70,12 +67,12 @@ impl I8042 {
     }
 
     fn status(&self) -> u8 {
-        // SAFETY: the port is the controller's, as the firmware described it.
+        // SAFETY: this is the configured controller command/status port.
         unsafe { inb(self.command) }
     }
 
     fn read_data(&self) -> u8 {
-        // SAFETY: as above.
+        // SAFETY: this is the configured controller data port.
         unsafe { inb(self.data) }
     }
 
@@ -91,14 +88,14 @@ impl I8042 {
 
     fn write_command(&self, command: u8) -> Result<(), ProbeError> {
         self.wait_input_clear()?;
-        // SAFETY: as above.
+        // SAFETY: this is the configured controller command/status port.
         unsafe { outb(self.command, command) };
         Ok(())
     }
 
     fn write_data(&self, byte: u8) -> Result<(), ProbeError> {
         self.wait_input_clear()?;
-        // SAFETY: as above.
+        // SAFETY: this is the configured controller data port.
         unsafe { outb(self.data, byte) };
         Ok(())
     }
@@ -113,7 +110,7 @@ impl I8042 {
         Err(ProbeError::NotPresent)
     }
 
-    /// Throws away whatever the controller has buffered.
+    /// Discards buffered controller output.
     fn flush(&self) {
         for _ in 0..DRAIN_LIMIT {
             if self.status() & STATUS_OUTPUT_FULL == 0 {
@@ -123,8 +120,7 @@ impl I8042 {
         }
     }
 
-    /// Puts the controller in the state the driver decodes: keyboard port on,
-    /// translation to set 1, and its interrupt on if `interrupts`.
+    /// Enables the keyboard port, set-1 translation, and optional interrupts.
     fn configure(&self, interrupts: bool) -> Result<(), ProbeError> {
         self.write_command(CMD_DISABLE_KEYBOARD)?;
         self.flush();
@@ -143,16 +139,14 @@ impl I8042 {
 
         self.write_command(CMD_ENABLE_KEYBOARD)?;
 
-        // Firmware normally has the keyboard scanning already; make sure. The
-        // acknowledgement is not worth failing over.
+        // Ensure scanning is enabled; ignore a missing acknowledgement.
         if self.write_data(KEYBOARD_ENABLE_SCANNING).is_ok() {
             let _ = self.read_response();
         }
         Ok(())
     }
 
-    /// Reads every byte the controller has and decodes the keyboard's. Returns
-    /// how many bytes there were.
+    /// Drains and decodes available keyboard bytes. Returns the bytes read.
     fn drain(&self) -> usize {
         let mut count = 0;
         for _ in 0..DRAIN_LIMIT {
@@ -162,8 +156,7 @@ impl I8042 {
             }
             let byte = self.read_data();
             count += 1;
-            // The mouse shares the controller, and a byte with a bad parity or
-            // timeout flag is garbage.
+            // Ignore mouse data and bytes with parity or timeout errors.
             if status & (STATUS_AUX_DATA | STATUS_ERROR) != 0 {
                 continue;
             }
@@ -191,14 +184,12 @@ impl I8042 {
                     *prefix = Prefix::Extended;
                     return None;
                 }
-                // Pause sends `E1 1D 45` then the same again with the release bit set.
+                // Pause sends `E1 1D 45`, then repeats it with release bits set.
                 0xE1 => {
                     *prefix = Prefix::Pause(2);
                     return None;
                 }
-                // Set 1's main block matches Linux's key codes. Past 0x58 are
-                // keys nobody types on, and the controller's own replies (acknowledge
-                // 0xFA, resend 0xFE, errors 0x00 and 0xFF).
+                // Set 1's main block matches Linux key codes; ignore unmapped keys and replies.
                 _ => match byte & 0x7F {
                     0 | 0x59..=0x7F => return None,
                     code => KeyCode(u16::from(code)),
@@ -209,8 +200,7 @@ impl I8042 {
     }
 }
 
-/// The keys behind an `0xE0` prefix. `E0 2A` and `E0 36` are the "fake shifts"
-/// some keyboards wrap around Print Screen and the arrows, and are dropped.
+/// Decodes keys after `0xE0`, ignoring the fake shifts used by some keyboards.
 fn extended(code: u8) -> Option<KeyCode> {
     Some(match code {
         0x1C => KeyCode::KP_ENTER,
@@ -234,7 +224,7 @@ fn extended(code: u8) -> Option<KeyCode> {
 }
 
 impl I8042 {
-    /// Whether there is no interrupt, so nothing is read unless someone asks.
+    /// Whether reads must poll because no interrupt is available.
     fn needs_polling(&self) -> bool {
         !self.irq_driven.load(Ordering::Acquire)
     }
@@ -261,8 +251,7 @@ impl Keyboard for I8042 {
 
 /// Hooks IRQ 1 to `keyboard`.
 fn hook_irq(dev: &Device, keyboard: &'static I8042) -> Result<IrqHandle, ProbeError> {
-    // ACPI's legacy IRQ descriptors name ISA lines. What an ISA line is
-    // actually wired to (after the MADT's overrides) is the APIC's to say.
+    // ACPI names ISA lines; the MADT and APIC provide their actual wiring.
     let line = dev
         .irq(0)
         .ok()
@@ -279,8 +268,7 @@ fn hook_irq(dev: &Device, keyboard: &'static I8042) -> Result<IrqHandle, ProbeEr
 }
 
 fn probe(dev: &'static Device) -> Result<(), ProbeError> {
-    // The interrupt service comes up once a controller has bound; wait for it
-    // rather than settle for polling.
+    // Wait for the interrupt service to be ready before probing.
     if !interrupts::is_ready() {
         return Err(ProbeError::Defer);
     }
@@ -295,7 +283,7 @@ fn probe(dev: &'static Device) -> Result<(), ProbeError> {
     }
     let keyboard: &'static I8042 = Box::leak(Box::new(controller));
 
-    // No usable interrupt is not fatal: the keyboard is polled instead.
+    // Fall back to polling if no usable interrupt is available.
     let handle = match hook_irq(dev, keyboard) {
         Ok(handle) => Some(handle),
         Err(ProbeError::Defer) => return Err(ProbeError::Defer),
@@ -314,7 +302,7 @@ fn probe(dev: &'static Device) -> Result<(), ProbeError> {
     Ok(())
 }
 
-// The standard PC keyboard ids; `PNP0303` is the one nearly every machine uses.
+// Common ACPI IDs for PC keyboards.
 driver! {
     name: "i8042-keyboard",
     matches: [

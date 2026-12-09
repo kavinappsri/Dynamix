@@ -1,11 +1,8 @@
-//! Physical address types shared by the MMU, the PMM and the boot code.
-//!
-//! All of them wrap a `usize`: every supported target identity-maps RAM and
-//! device windows, so a physical address is also a pointer-sized integer.
+//! Physical address types primitives
 
-/// Size of a physical frame (and of the smallest page) in bytes.
+/// Size of a physical frame and the smallest page, in bytes.
 pub const FRAME_SIZE: usize = 4096;
-/// `log2(FRAME_SIZE)`.
+/// Base-two logarithm of [`FRAME_SIZE`].
 pub const FRAME_SHIFT: usize = 12;
 
 /// A physical address.
@@ -41,7 +38,7 @@ impl PhysAddr {
     }
 }
 
-/// A contiguous physical range `[start, start + len)`.
+/// A contiguous physical range, `[start, start + len)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhysRange {
     start: PhysAddr,
@@ -56,7 +53,7 @@ impl PhysRange {
         Self { start, len }
     }
 
-    /// The range `[start, end)`; empty if `end <= start`.
+    /// The range `[start, end)`, or empty when `end <= start`.
     #[inline]
     pub const fn from_bounds(start: PhysAddr, end: PhysAddr) -> Self {
         Self { start, len: end.0.saturating_sub(start.0) }
@@ -67,7 +64,7 @@ impl PhysRange {
         self.start
     }
 
-    /// One past the last byte (saturating).
+    /// Address one past the last byte, saturating at the top of the address space.
     #[inline]
     pub const fn end(self) -> PhysAddr {
         PhysAddr(self.start.0.saturating_add(self.len))
@@ -94,13 +91,13 @@ impl PhysRange {
         !self.is_empty() && !other.is_empty() && self.start.0 < other.end().0 && other.start.0 < self.end().0
     }
 
-    /// The smallest `align`-aligned range containing `self`.
+    /// The smallest `align`-aligned range that contains `self`.
     #[inline]
     pub const fn round_out(self, align: usize) -> PhysRange {
         PhysRange::from_bounds(self.start.align_down(align), self.end().align_up(align))
     }
 
-    /// The largest `align`-aligned range contained in `self` (possibly empty).
+    /// The largest `align`-aligned range contained in `self`, possibly empty.
     #[inline]
     pub const fn round_in(self, align: usize) -> PhysRange {
         PhysRange::from_bounds(self.start.align_up(align), self.end().align_down(align))
@@ -112,7 +109,7 @@ impl PhysRange {
 pub struct PhysFrame(PhysAddr);
 
 impl PhysFrame {
-    /// `addr` must be frame aligned.
+    /// `addr` must be aligned to [`FRAME_SIZE`].
     #[inline]
     pub const fn from_addr(addr: PhysAddr) -> Self {
         debug_assert!(addr.is_aligned(FRAME_SIZE));
@@ -124,13 +121,13 @@ impl PhysFrame {
         self.0
     }
 
-    /// The frame number (`addr / FRAME_SIZE`).
+    /// Frame number, `addr / FRAME_SIZE`.
     #[inline]
     pub const fn index(self) -> usize {
         self.0.as_usize() >> FRAME_SHIFT
     }
 
-    /// The frame `count` frames further on.
+    /// The frame `count` frames after this one.
     #[inline]
     pub const fn offset(self, count: usize) -> Self {
         Self(PhysAddr(self.0.as_usize() + count * FRAME_SIZE))

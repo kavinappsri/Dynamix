@@ -1,7 +1,4 @@
-//! Powering the machine off.
-//!
-//! What can do it is a driver: PSCI on ARM, ACPI sleep state S5 on x86. This
-//! is the kernel's way to ask the one that bound.
+//! Power-off requests.
 
 use crate::util::error::impl_error;
 use crate::device::class::system_power;
@@ -20,12 +17,12 @@ impl_error!(PowerError {
     Self::Failed => "the request did not take effect",
 });
 
-/// Whether anything that can turn the machine off was found.
+/// Returns whether a power controller is available.
 pub fn is_available() -> bool {
     system_power::primary().is_some()
 }
 
-/// Turns off the system. Returns if power-off is unavailable or failed.
+/// Requests power-off; returns if unavailable or the request fails.
 pub fn system_off() {
     if let Some(power) = system_power::primary() {
         let _ = power.power_off();

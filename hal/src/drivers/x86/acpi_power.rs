@@ -17,15 +17,13 @@ impl SystemPower for AcpiPower {
     }
 }
 
-/// The FADT is where firmware says how to power the machine off. It only
-/// counts if the namespace also offers `_S5`.
-///
-/// Needs ACPICA's namespace, which is why this runs after `hardware.init()`.
+/// Registers power-off when the FADT and namespace provide `_S5`.
+/// Runs after `hardware.init()` loads the namespace.
 fn probe(dev: &'static Device) -> Result<(), ProbeError> {
     let acpi = Acpi::get().ok_or(ProbeError::Firmware)?;
     match acpi.sleep_type_data(SleepState::S5) {
         Ok(_) => {}
-        // No `_S5`: firmware does not describe soft-off.
+        // Firmware does not describe soft-off.
         Err(AcpiError::NotReady | AcpiError::NotFound) => return Err(ProbeError::NotPresent),
         Err(_) => return Err(ProbeError::Firmware),
     }

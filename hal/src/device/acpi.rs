@@ -1,10 +1,4 @@
-//! Devices from the ACPI namespace.
-//!
-//! Every present device with a `_HID` or `_CID` becomes a device. Their
-//! resources are not read here: `_CRS` is AML, and running it for every
-//! device on a machine would be slow and would expose every firmware bug in
-//! the namespace, so it only runs for devices a driver actually wants (see
-//! [`Device::resources`](super::Device::resources)).
+//! ACPI devices and tables. `_CRS` resources are loaded only when a driver asks for them.
 
 use alloc::format;
 use alloc::string::String;
@@ -23,7 +17,6 @@ pub(super) fn enumerate(root: &AcpiRoot) -> Result<(), HardwareError> {
     let namespace = acpi.namespace()?;
 
     for device in namespace.all_devices()? {
-        // A device whose description cannot be read is left out, not fatal.
         let Ok(info) = device.info() else { continue };
 
         let mut ids: Vec<String> = Vec::new();
@@ -38,12 +31,9 @@ pub(super) fn enumerate(root: &AcpiRoot) -> Result<(), HardwareError> {
         register(Device::new(name, ids, Origin::Acpi(device), None));
     }
 
-    // Hardware ACPI describes in tables, not in the namespace. The MADT only
-    // counts when this machine has one; the FADT is mandatory.
+    // The MADT is optional; the FADT is required.
     if let Ok(madt) = acpi.madt() {
-        // The I/O APICs' register windows. The local APIC's is left out on
-        // purpose: its base lives in an MSR the CPU can relocate, and that
-        // is what the APIC driver goes by.
+        // The local APIC base comes from its relocatable MSR.
         let windows = madt
             .entries()
             .filter_map(|entry| match entry {
@@ -75,7 +65,7 @@ fn register_table(signature: &str, resources: Vec<Resource>) {
 pub(super) fn load_resources(device: &AcpiDevice) -> Result<Vec<Resource>, AcpiError> {
     let described = match device.resources() {
         Ok(list) => list,
-        // No `_CRS`: the device uses nothing.
+        // No `_CRS` means no resources.
         Err(AcpiError::NotFound) => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
@@ -92,8 +82,7 @@ pub(super) fn load_resources(device: &AcpiDevice) -> Result<Vec<Resource>, AcpiE
             AcpiResource::Memory { min, length, .. } if length > 0 => {
                 resources.push(Resource::Mem(memory(min, length)));
             }
-            // Windows the device hands to its children (bridges) are not the
-            // device's own registers.
+            // Address windows for children are not this device's registers.
             AcpiResource::Address { space: AddressSpace::Memory, produces: false, min, length, .. } if length > 0 => {
                 resources.push(Resource::Mem(memory(min, length)));
             }

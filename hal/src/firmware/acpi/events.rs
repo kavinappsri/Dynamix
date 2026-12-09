@@ -1,4 +1,4 @@
-//! `Notify` messages from firmware, and general-purpose events (GPEs).
+//! ACPI `Notify` messages and general-purpose events (GPEs).
 
 use core::ffi::{CStr, c_void};
 use core::ptr;
@@ -9,13 +9,13 @@ use super::raw::check;
 use super::AcpiError;
 use crate::runtime::klog::{self, Level, Source};
 
-/// `ACPI_ROOT_OBJECT`: the root of the namespace, which is `-1` as a pointer.
+/// `ACPI_ROOT_OBJECT`.
 const ROOT: sys::ACPI_HANDLE = usize::MAX as sys::ACPI_HANDLE;
 
 /// Longest namespace path the `Notify` logger prints.
 const PATH_CAPACITY: usize = 160;
 
-/// Logs every `Notify` (system and device) in the namespace.
+/// Logs all system and device notifications.
 pub(super) fn install_notify_logger() {
     // SAFETY: the handler matches the signature ACPICA wants and uses no context.
     let installed = check(unsafe {
@@ -26,7 +26,7 @@ pub(super) fn install_notify_logger() {
     }
 }
 
-/// ACPICA calls this (from the work queue) for every `Notify`.
+/// ACPICA notification callback.
 unsafe extern "C" fn log_notify(device: sys::ACPI_HANDLE, value: u32, _context: *mut c_void) {
     let mut path = [0u8; PATH_CAPACITY];
     let mut buffer = sys::ACPI_BUFFER { Length: PATH_CAPACITY as _, Pointer: path.as_mut_ptr().cast() };
@@ -37,8 +37,7 @@ unsafe extern "C" fn log_notify(device: sys::ACPI_HANDLE, value: u32, _context: 
     klog::log(Source::Acpi, Level::Info, format_args!("Notify {}: {value:#x}", name.unwrap_or("?")));
 }
 
-/// Enables every GPE that has a method (`_Lxx` / `_Exx`) or a handler that
-/// asked to be enabled.
+/// Enables GPEs with a method or a handler that requested enablement.
 pub(super) fn enable_gpes() -> Result<(), AcpiError> {
     // SAFETY: plain ACPICA call.
     check(unsafe { sys::AcpiUpdateAllGpes() })

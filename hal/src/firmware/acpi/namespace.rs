@@ -1,4 +1,4 @@
-//! The ACPI namespace
+//! ACPI namespace and device lookup.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -12,7 +12,7 @@ use super::raw::{c_name, check};
 use super::subsystem::Acpi;
 use super::AcpiError;
 
-/// Proof that the namespace is loaded; the way to find devices.
+/// Handle to the loaded namespace.
 pub struct Namespace<'a> {
     _acpi: PhantomData<&'a Acpi>,
 }
@@ -22,9 +22,7 @@ impl<'a> Namespace<'a> {
         Self { _acpi: PhantomData }
     }
 
-    /// Every present device whose `_HID` or `_CID` is `id` (`"PNP0501"`,
-    /// `"ACPI0003"`, ...). ACPICA skips devices whose `_STA` says they are
-    /// absent.
+    /// Present devices matching `_HID` or `_CID` `id`.
     pub fn devices(&self, id: &str) -> Result<Vec<Device>, AcpiError> {
         let mut name = c_name::<16>(id)?;
         self.walk_devices(name.as_mut_ptr().cast())
@@ -35,21 +33,20 @@ impl<'a> Namespace<'a> {
         self.walk_devices(ptr::null_mut())
     }
 
-    /// The device at a namespace path like `\_SB.PCI0.LPCB.EC0`.
+    /// Looks up a device by namespace path.
     pub fn device_at(&self, path: &str) -> Result<Device, AcpiError> {
         let name = c_name::<128>(path)?;
 
         let mut handle: sys::ACPI_HANDLE = ptr::null_mut();
-        // SAFETY: NUL-terminated path, valid out-pointer.
+        // SAFETY: the path is NUL-terminated and `handle` is a valid out-pointer.
         check(unsafe { sys::AcpiGetHandle(ptr::null_mut(), name.as_ptr().cast(), &mut handle) })?;
         NonNull::new(handle).map(|handle| Device { handle }).ok_or(AcpiError::NotFound)
     }
 
     fn walk_devices(&self, id: *mut core::ffi::c_char) -> Result<Vec<Device>, AcpiError> {
         let mut found: Vec<Device> = Vec::new();
-        // SAFETY: `id` is null or a NUL-terminated string that outlives the
-        // call; the callback only touches the `Vec` passed as context, which
-        // is alive and not otherwise used for the duration of the call.
+        // SAFETY: `id` is null or a live NUL-terminated string; the callback
+        // accesses only the live `Vec` passed as context.
         check(unsafe {
             sys::AcpiGetDevices(id, Some(collect_device), ptr::addr_of_mut!(found).cast(), ptr::null_mut())
         })?;
@@ -57,7 +54,7 @@ impl<'a> Namespace<'a> {
     }
 }
 
-/// `AcpiGetDevices` callback: pushes every device handle onto the context `Vec`.
+/// Collects device handles returned by `AcpiGetDevices`.
 unsafe extern "C" fn collect_device(
     object: sys::ACPI_HANDLE,
     _nesting_level: u32,
@@ -80,8 +77,8 @@ pub struct Device {
     pub(super) handle: NonNull<c_void>,
 }
 
-// SAFETY: an ACPI handle is an opaque id of a namespace node. ACPICA does its
-// own locking when it is used, and nodes are never freed here.
+// SAFETY: ACPICA handles are opaque namespace nodes; ACPICA synchronizes access
+// and these nodes are not freed here.
 unsafe impl Send for Device {}
 unsafe impl Sync for Device {}
 
@@ -98,7 +95,7 @@ pub struct DeviceInfo {
     pub address: Option<u64>,
 }
 
-/// An `ACPI_DEVICE_INFO` ACPICA allocated for us, freed on drop.
+/// ACPICA-owned `ACPI_DEVICE_INFO`, freed on drop.
 struct InfoBuffer(NonNull<sys::ACPI_DEVICE_INFO>);
 
 impl Drop for InfoBuffer {
@@ -108,7 +105,7 @@ impl Drop for InfoBuffer {
     }
 }
 
-/// Copies an `ACPI_PNP_DEVICE_ID` into an owned string.
+/// Copies an `ACPI_PNP_DEVICE_ID` into a string.
 ///
 /// # Safety
 /// `id.String` must be null or point at `id.Length` readable bytes.
@@ -118,22 +115,21 @@ unsafe fn id_string(id: &sys::ACPI_PNP_DEVICE_ID) -> Option<String> {
     }
     // SAFETY: upheld by the caller.
     let bytes = unsafe { core::slice::from_raw_parts(id.String.cast::<u8>(), id.Length as usize) };
-    // `Length` counts the terminating NUL.
+    // `Length` includes the terminating NUL.
     let text = core::str::from_utf8(bytes).ok()?.trim_end_matches('\0');
     Some(String::from(text))
 }
 
 impl Device {
-    /// Asks ACPICA for the device's `_HID`, `_UID`, `_CID`s and `_ADR`.
+    /// Reads the device's `_HID`, `_UID`, `_CID`s, and `_ADR`.
     pub fn info(&self) -> Result<DeviceInfo, AcpiError> {
         let mut raw: *mut sys::ACPI_DEVICE_INFO = ptr::null_mut();
         // SAFETY: valid handle and out-pointer.
         check(unsafe { sys::AcpiGetObjectInfo(self.handle.as_ptr(), &mut raw) })?;
         let buffer = InfoBuffer(NonNull::new(raw).ok_or(AcpiError::NotFound)?);
 
-        // SAFETY: ACPICA returned a valid, fully initialized structure whose
-        // strings live inside the same allocation; `buffer` keeps it alive
-        // until the end of this function.
+        // SAFETY: ACPICA returned a valid structure whose strings share its
+        // allocation; `buffer` keeps it alive through these reads.
         unsafe {
             let info = buffer.0.as_ref();
             let valid = u32::from(info.Valid);

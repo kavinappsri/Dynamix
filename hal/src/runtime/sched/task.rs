@@ -1,4 +1,4 @@
-//! Tasks: the unit the scheduler runs.
+//! Kernel tasks.
 
 use alloc::alloc::{alloc, dealloc, Layout};
 use alloc::boxed::Box;
@@ -11,13 +11,12 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use super::wait::WaitQueue;
 use crate::arch;
 
-/// Identifies a task for as long as the kernel runs; ids are never reused.
+/// Task identifier. IDs are never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TaskId(pub(super) u64);
 
 impl TaskId {
-    /// The id of the task that was running when the scheduler started (the
-    /// boot context; the kernel's main thread).
+    /// ID of the boot task.
     pub const BOOT: TaskId = TaskId(1);
 
     pub const fn as_u64(self) -> u64 {
@@ -31,7 +30,7 @@ impl fmt::Display for TaskId {
     }
 }
 
-/// Where a task is in its life. Stored in [`Task::state`].
+/// A task's current state, stored in [`Task::state`].
 ///
 /// ```text
 ///            spawn / wake                 picked
@@ -45,18 +44,17 @@ impl fmt::Display for TaskId {
 ///    (RUNNING)            RUNNING ──▶ DEAD (exit)
 /// ```
 ///
-/// I spent a lot of time on this diagram pls respect it
 
 pub(super) mod state {
-    /// Running on a CPU (or was, and will keep going): not waiting for anything.
+    /// Running on a CPU, not waiting.
     pub const RUNNING: u8 = 0;
     /// In a run queue, waiting for a CPU.
     pub const READY: u8 = 1;
-    /// Still on its CPU, but has registered to be woken and will sleep at its next `schedule()`.
+    /// Will sleep at its next `schedule()` unless woken.
     pub const BLOCKING: u8 = 2;
-    /// Off every CPU and every run queue, waiting for a `wake`.
+    /// Off every CPU and run queue, waiting for `wake`.
     pub const BLOCKED: u8 = 3;
-    /// Finished. Its stack is freed once the CPU has left it and the last handle is gone.
+    /// Finished; its stack is freed after the CPU leaves it and the last handle drops.
     pub const DEAD: u8 = 4;
 }
 
@@ -78,10 +76,8 @@ impl fmt::Display for SpawnError {
     }
 }
 
-/// Stacks are page aligned so that guard pages can be added in front of them
-/// later without moving anything.
+/// Stack alignment, allowing guard pages to be added later.
 const STACK_ALIGN: usize = 4096;
-/// Bytes at the bottom of every stack that hold [`CANARY`].
 const CANARY_BYTES: usize = 64;
 const CANARY: u64 = 0x5AFE_57AC_C0DE_D00D;
 
@@ -102,7 +98,7 @@ impl Stack {
         }
         let stack = Stack { base, size };
         for i in 0..CANARY_BYTES / 8 {
-            // SAFETY: inside the allocation just made.
+            // SAFETY: this address is within the allocation.
             unsafe { (base as *mut u64).add(i).write(CANARY) };
         }
         Some(stack)
@@ -114,8 +110,7 @@ impl Stack {
 
     fn canary_intact(&self) -> bool {
         (0..CANARY_BYTES / 8).all(|i| {
-            // SAFETY: inside the allocation; read volatile because the thing
-            // that may have changed it is a stack growing into it.
+            // SAFETY: within the allocation; volatile reads detect stack growth.
             unsafe { (self.base as *const u64).add(i).read_volatile() == CANARY }
         })
     }
@@ -123,48 +118,43 @@ impl Stack {
 
 impl Drop for Stack {
     fn drop(&mut self) {
-        // SAFETY: allocated in `new` with this layout, and nothing runs on
-        // it any more: a task's last reference is dropped by the CPU that
-        // switched away from it (see `finish_switch`).
+        // SAFETY: `new` used this layout, and `finish_switch` drops the last
+        // reference only after the CPU switches away from the stack.
         unsafe { dealloc(self.base, Layout::from_size_align_unchecked(self.size, STACK_ALIGN)) };
     }
 }
 
-/// A schedulable thread of execution inside the kernel.
+/// A schedulable kernel thread.
 pub struct Task {
     id: TaskId,
     name: String,
     pub(super) state: AtomicU8,
-    /// The task's context is on a CPU right now, or a CPU has not finished
-    /// switching away from it yet. A task that is `READY` but still `on_cpu`
-    /// (it was woken or preempted a moment ago) must not be started on
-    /// another CPU until this clears.
+    /// Set while running or switching CPUs; prevents a `READY` task from starting elsewhere.
     pub(super) on_cpu: AtomicBool,
     pub(super) is_idle: bool,
-    /// The stack pointer to resume at; only meaningful while the task is off its CPU.
+    /// Resume stack pointer, valid only while off-CPU.
     pub(super) saved_sp: UnsafeCell<usize>,
-    /// Taken by the task itself when it first runs.
+    /// Entry closure, taken on first run.
     entry: UnsafeCell<Option<Box<dyn FnOnce() + Send>>>,
-    /// `None` for the boot context, which runs on the stack it booted with.
+    /// `None` for the boot context.
     stack: Option<Stack>,
-    /// CPUs the task may run on, one bit per CPU.
+    /// Allowed CPUs, one bit per CPU.
     pub(super) affinity: AtomicU64,
-    /// The CPU it last ran on, where it is preferably woken again.
+    /// Last CPU, preferred on wake-up.
     pub(super) last_cpu: AtomicU32,
-    /// Nanoseconds spent running, updated whenever it is switched out.
+    /// Runtime in nanoseconds.
     pub(super) runtime_ns: AtomicU64,
-    /// Woken when the task finishes.
+    /// Notifies waiters when the task finishes.
     pub(super) exited: WaitQueue,
 }
 
-// SAFETY: the `UnsafeCell`s are only touched by the CPU the task is on (or is
-// being switched to/from), which the `on_cpu`/state protocol serializes; the
-// raw pointer in `Stack` is an exclusively owned allocation.
+// SAFETY: only the CPU running or switching this task accesses its cells;
+// `Stack` owns its allocation.
 unsafe impl Send for Task {}
 unsafe impl Sync for Task {}
 
 impl Task {
-    /// A task that will run `entry` on a new stack of `stack_size` bytes.
+    /// Creates a task that runs `entry` on a new stack of `stack_size` bytes.
     pub(super) fn new(
         id: TaskId,
         name: &str,
@@ -173,7 +163,7 @@ impl Task {
         entry: Box<dyn FnOnce() + Send>,
     ) -> Result<Arc<Task>, SpawnError> {
         let stack = Stack::new(stack_size).ok_or(SpawnError::OutOfMemory)?;
-        // SAFETY: the stack is fresh, writable, and far bigger than the frame.
+        // SAFETY: the fresh stack is writable and fits a context frame.
         let sp = unsafe { arch::context::init_stack(stack.top(), super::task_start) };
         Ok(Arc::new(Task {
             id,
@@ -191,8 +181,7 @@ impl Task {
         }))
     }
 
-    /// The context that is running right now, made into a task. It keeps
-    /// using the stack it booted with.
+    /// Adopts the current context and its boot stack as a task.
     pub(super) fn adopt_running(id: TaskId, name: &str) -> Arc<Task> {
         Arc::new(Task {
             id,
@@ -223,7 +212,7 @@ impl Task {
         self.state.load(Ordering::Acquire) == state::DEAD
     }
 
-    /// The task's state as a word, for diagnostics.
+    /// Task state for diagnostics.
     pub fn state_name(&self) -> &'static str {
         match self.state.load(Ordering::Acquire) {
             state::RUNNING => "running",
@@ -234,33 +223,31 @@ impl Task {
         }
     }
 
-    /// Total time the task has been running, in nanoseconds, as of the last
-    /// time it was switched out.
+    /// Runtime in nanoseconds, updated on switch-out.
     pub fn runtime_ns(&self) -> u64 {
         self.runtime_ns.load(Ordering::Relaxed)
     }
 
-    /// Whether the guard bytes at the bottom of the stack are untouched.
-    /// (Always true for the boot context, whose stack is not ours.)
+    /// Whether the stack guard is intact. Always true for the boot context.
     pub(super) fn stack_intact(&self) -> bool {
         self.stack.as_ref().is_none_or(Stack::canary_intact)
     }
 
-    /// Hands out the closure the task starts with.
+    /// Takes the task's entry closure.
     ///
     /// # Safety
-    /// Only the task itself, once, when it first runs.
+    /// Call only from the task itself, once, when it first runs.
     pub(super) unsafe fn take_entry(&self) -> Option<Box<dyn FnOnce() + Send>> {
-        // SAFETY: the caller is the only code that can reach `entry`.
+        // SAFETY: the caller is the task itself, the only code that accesses `entry`.
         unsafe { (*self.entry.get()).take() }
     }
 
-    /// Announces that the task is about to sleep. See [`state`].
+    /// Marks the task as about to sleep.
     pub(super) fn set_blocking(&self) {
         self.state.store(state::BLOCKING, Ordering::SeqCst);
     }
 
-    /// Withdraws the announcement made by [`set_blocking`](Self::set_blocking).
+    /// Marks the task as running.
     pub(super) fn set_running(&self) {
         self.state.store(state::RUNNING, Ordering::SeqCst);
     }
@@ -280,7 +267,7 @@ impl JoinHandle {
         self.task.is_dead()
     }
 
-    /// The task, for diagnostics.
+    /// Returns the task for diagnostics.
     pub fn task(&self) -> &Task {
         &self.task
     }

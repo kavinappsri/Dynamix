@@ -1,4 +1,4 @@
-//! Keyboards
+//! Keyboard interface.
 
 use alloc::boxed::Box;
 
@@ -76,14 +76,14 @@ pub fn iter() -> Iter<Entry<dyn Keyboard>> {
     KEYBOARDS.iter()
 }
 
-/// Called by a driver's probe to hand over the keyboard it started on `device`.
+/// Registers the keyboard started on `device` by a driver's probe.
 pub fn register(device: &'static Device, keyboard: impl Keyboard + 'static) -> &'static dyn Keyboard {
     let keyboard: &'static dyn Keyboard = Box::leak(Box::new(keyboard));
     KEYBOARDS.register(device, keyboard);
     keyboard
 }
 
-/// Like [`register`], for a keyboard that already lives in a leaked box
+/// Registers a keyboard already stored statically.
 pub fn register_static(device: &'static Device, keyboard: &'static dyn Keyboard) {
     KEYBOARDS.register(device, keyboard);
 }

@@ -1,19 +1,7 @@
-//! Busy-waits, the clock, and interrupt-driven timers.
+//! Clock, delays, and interrupt-driven timers.
 //!
-//! * [`delay_us`] / [`delay_ms`] spin on the free-running counter. They work
-//!   anywhere (early boot, interrupts masked) but burn the core.
-//! * [`sleep`] halts the core until a timer interrupt wakes it. It needs
-//!   [`init`] to have run and interrupts to be enabled, and quietly falls back
-//!   to a busy-wait when they are not.
-//! * [`after`] / [`every`] call a closure once, or repeatedly, when a
-//!   deadline passes.
-//!
-//! # Not done yet
-//!
-//! The table and the hardware arming are for the boot core only. With more
-//! cores every core needs its own table and event timer (both backends are
-//! per-core hardware already), and [`cancel`] will have to wait for a callback
-//! that is running on another core.
+//! [`sleep`] blocks when possible and otherwise busy-waits. Timer callbacks
+//! run in interrupt context. The timer table currently supports only the boot core.
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -27,16 +15,16 @@ use crate::device::class::event_timer;
 use crate::runtime::interrupts::{self, Irq, IrqError, IrqStatus};
 use crate::util::sync::IrqSpinLock;
 
-/// Timers that can be pending at once.
+/// Maximum number of timers that can be pending at once.
 pub const MAX_TIMERS: usize = 128;
 
-/// What a timer calls when it expires. Runs in interrupt context.
+/// Callback invoked when a timer expires. Runs in interrupt context.
 type Callback = Box<dyn FnMut() + Send + 'static>;
 
-/// Names one pending timer; pass to [`cancel`].
+/// Identifies a pending timer; pass it to [`cancel`].
 ///
-/// A handle goes stale once its timer has fired (one-shot) or been canceled,
-/// and [`cancel`] on a stale handle is harmless.
+/// The handle becomes stale when a one-shot timer fires or the timer is
+/// canceled. Calling [`cancel`] with a stale handle is harmless.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimerHandle {
     slot: u16,
@@ -84,29 +72,27 @@ pub struct TimerStats {
     pub pending: usize,
     /// When the hardware is armed to fire next (`now_ns` time base), if it is.
     pub armed_for_ns: Option<u64>,
-    /// Timers started since boot.
+    /// Timers scheduled since boot.
     pub scheduled: u64,
     /// Callbacks that have been called since boot.
     pub fired: u64,
     /// Timers removed by [`cancel`] before they fired.
     pub cancelled: u64,
-    /// Timers refused because the table was full.
+    /// Timers rejected because the table was full.
     pub rejected: u64,
     /// Timer interrupts that found nothing expired yet (the hardware cannot
     /// always cover a long wait in one go, so this is normal).
     pub early_wakeups: u64,
-    /// Periods a periodic timer skipped because it was serviced too late.
+    /// Periods skipped because a periodic timer was serviced too late.
     pub missed_periods: u64,
 }
 
 struct Entry {
-    /// Whether the slot holds a pending timer. A free slot is not `active`.
     active: bool,
     deadline_ns: u64,
     /// 0 for a one-shot timer.
     interval_ns: u64,
-    /// `None` while the callback is running (it is taken out so it can run
-    /// without the table lock), and for a free slot.
+    /// `None` while running or when the slot is free.
     callback: Option<Callback>,
     generation: u32,
 }
@@ -115,12 +101,11 @@ impl Entry {
     const EMPTY: Entry = Entry { active: false, deadline_ns: 0, interval_ns: 0, callback: None, generation: 0 };
 }
 
-/// An expired timer, taken out of the table to be run.
+/// An expired timer removed from the table for execution.
 struct Expired {
     slot: usize,
     generation: u32,
     callback: Callback,
-    /// A periodic timer's callback goes back into its entry afterwards.
     periodic: bool,
 }
 
@@ -128,7 +113,7 @@ const NOT_ARMED: u64 = u64::MAX;
 
 struct Table {
     entries: [Entry; MAX_TIMERS],
-    /// The deadline the hardware is armed for, or [`NOT_ARMED`].
+    /// Hardware deadline, or [`NOT_ARMED`] when disarmed.
     armed_for: u64,
     next_generation: u32,
     scheduled: u64,
@@ -179,8 +164,6 @@ impl Table {
         self.entries.iter().filter(|entry| entry.active).count()
     }
 
-    /// Makes the hardware match the table: armed for the earliest deadline,
-    /// or off when nothing is pending.
     fn sync_hardware(&mut self) {
         match self.earliest() {
             Some(deadline) if deadline != self.armed_for => {
@@ -197,12 +180,9 @@ impl Table {
         }
     }
 
-    /// Takes the oldest expired timer: frees it (one-shot) or moves its
-    /// deadline forward (periodic), and returns what to call.
+    /// Takes the earliest expired timer for execution.
     ///
-    /// A periodic timer stays in the table while its callback runs, but
-    /// without the callback, so it is not picked again until
-    /// [`give_back`](Self::give_back).
+    /// Periodic timers remain pending without a callback until [`give_back`].
     fn take_expired(&mut self, now_ns: u64) -> Option<Expired> {
         let slot = self
             .entries
@@ -222,8 +202,7 @@ impl Table {
         } else {
             let mut next = entry.deadline_ns.saturating_add(entry.interval_ns);
             if next <= now_ns {
-                // Serviced so late that whole periods went by: skip them
-                // instead of firing a burst to catch up.
+                // Skip missed periods rather than firing a burst to catch up.
                 self.missed_periods += 1;
                 next = now_ns.saturating_add(entry.interval_ns);
             }
@@ -233,8 +212,7 @@ impl Table {
         Some(Expired { slot, generation, callback, periodic })
     }
 
-    /// Puts a periodic timer's callback back after it ran. Returns it if the
-    /// timer was canceled meanwhile, for the caller to drop outside the lock.
+    /// Restores a periodic callback, or returns it for dropping if canceled.
     fn give_back(&mut self, expired: Expired) -> Option<Callback> {
         let entry = &mut self.entries[expired.slot];
         if entry.active && entry.generation == expired.generation {
@@ -249,11 +227,8 @@ impl Table {
 static TABLE: IrqSpinLock<Table> = IrqSpinLock::new(Table::new());
 static READY: AtomicBool = AtomicBool::new(false);
 
-// -------------------------------- Bring Up --------------------------------
-
-/// Sets up the event timer and hooks its interrupt. Needs the interrupt
-/// service ([`interrupts::init`]) to have found a controller. Interrupts must
-/// still be enabled on the CPU ([`cpu::irq_enable`]) before any timer fires.
+/// Initializes the event timer and registers its interrupt. Requires an
+/// interrupt controller; enable CPU interrupts before timers can fire.
 pub fn init() -> Result<(), TimerError> {
     if READY.load(Ordering::Acquire) {
         return Err(TimerError::AlreadyInitialized);
@@ -263,7 +238,7 @@ pub fn init() -> Result<(), TimerError> {
     }
 
     let irq = backend::init()?;
-    // The handle is dropped on purpose: the timer interrupt is never unhooked.
+    // Drop the handle: the timer interrupt is never unregistered.
     interrupts::register(irq, |_irq| timer_interrupt())?;
     interrupts::enable(irq)?;
 
@@ -271,8 +246,7 @@ pub fn init() -> Result<(), TimerError> {
     Ok(())
 }
 
-/// Whether [`init`] has succeeded, i.e. whether [`after`] and [`sleep`] can
-/// use the event timer.
+/// Whether the event timer is initialized.
 pub fn is_ready() -> bool {
     READY.load(Ordering::Acquire)
 }
@@ -283,14 +257,13 @@ fn timer_interrupt() -> IrqStatus {
 }
 
 fn on_interrupt() {
-    // Silence the hardware first: on ARM the timer's line stays asserted
-    // until it is disabled.
+    // Disarm first; on Arm, the interrupt remains asserted until disabled.
     backend::disarm();
     let now = now_ns();
 
     let mut any = false;
     loop {
-        // The lock is not held while the callback runs.
+        // Run callbacks without the table lock.
         let next = TABLE.lock().take_expired(now);
         let Some(mut expired) = next else { break };
         any = true;
@@ -299,19 +272,16 @@ fn on_interrupt() {
             let stale = TABLE.lock().give_back(expired);
             drop(stale);
         }
-        // A one-shot callback is dropped here, outside the lock.
+        // Drop one-shot callbacks outside the lock.
     }
 
     let mut table = TABLE.lock();
     if !any {
         table.early_wakeups += 1;
     }
-    // The hardware was just disarmed, whatever the table believed.
     table.armed_for = NOT_ARMED;
     table.sync_hardware();
 }
-
-// -------------------------------- Timers --------------------------------
 
 fn duration_ns(duration: Duration) -> u64 {
     u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
@@ -329,7 +299,7 @@ fn schedule(first: Duration, interval: Duration, callback: Callback) -> Result<T
             Ok(handle)
         }
         Err((error, callback)) => {
-            // The callback's destructor runs outside the lock.
+            // Drop the callback outside the lock.
             drop(table);
             drop(callback);
             Err(error)
@@ -337,8 +307,7 @@ fn schedule(first: Duration, interval: Duration, callback: Callback) -> Result<T
     }
 }
 
-/// Calls `callback` once, `delay` from now (a little later, never earlier).
-/// It runs in interrupt context, so it must be short.
+/// Calls `callback` once after `delay`, in interrupt context.
 pub fn after(delay: Duration, callback: impl FnOnce() + Send + 'static) -> Result<TimerHandle, TimerError> {
     let mut callback = Some(callback);
     schedule(
@@ -352,10 +321,8 @@ pub fn after(delay: Duration, callback: impl FnOnce() + Send + 'static) -> Resul
     )
 }
 
-/// Calls `callback` every `interval`, the first time `interval` from now,
-/// until [`cancel`]led. If the callback is serviced so late that periods were
-/// missed, those periods are skipped rather than made up. It runs in
-/// interrupt context, so it must be short.
+/// Calls `callback` every `interval` until canceled. Missed periods are skipped;
+/// the callback runs in interrupt context.
 pub fn every(interval: Duration, callback: impl FnMut() + Send + 'static) -> Result<TimerHandle, TimerError> {
     if interval.is_zero() {
         return Err(TimerError::InvalidInterval);
@@ -363,8 +330,8 @@ pub fn every(interval: Duration, callback: impl FnMut() + Send + 'static) -> Res
     schedule(interval, interval, Box::new(callback))
 }
 
-/// Stops a timer. Returns whether it was still pending: `false` means it had
-/// already fired (one-shot) or been canceled.
+/// Stops a timer. Returns `true` if it was pending; `false` if it already fired
+/// (for a one-shot timer) or was canceled.
 pub fn cancel(handle: TimerHandle) -> bool {
     let mut table = TABLE.lock();
     let Some(entry) = table.entries.get_mut(handle.slot as usize) else { return false };
@@ -372,8 +339,8 @@ pub fn cancel(handle: TimerHandle) -> bool {
         return false;
     }
     entry.active = false;
-    // `None` if the callback is running right now; it is dropped when it
-    // returns. Otherwise it is dropped here, once the lock is released.
+    // If the callback is running, it is `None` and will be dropped when it
+    // returns. Otherwise, drop it after releasing the lock.
     let callback = entry.callback.take();
     table.cancelled += 1;
     table.sync_hardware();
@@ -397,27 +364,20 @@ pub fn stats() -> TimerStats {
     }
 }
 
-/// Sleeps for at least `duration`. A task is put to sleep and the CPU runs
-/// something else meanwhile; where that is not possible (the scheduler is not
-/// running, or this is an interrupt handler or masked code) the core is halted
-/// instead.
+/// Sleeps for at least `duration`, blocking when possible and busy-waiting otherwise.
 pub fn sleep(duration: Duration) {
     if duration.is_zero() {
         return;
     }
-    // A task sleeps properly: the CPU runs other tasks (or idles) meanwhile.
     if crate::runtime::sched::sleep(duration) {
         return;
     }
-    // Before the scheduler runs, or where blocking is not allowed (an
-    // interrupt handler, masked interrupts): halt the core until the time is up.
     if !is_ready() || !cpu::irqs_enabled() {
         busy_wait(duration);
         return;
     }
 
-    // Shared with the timer callback, which may outlive this call if the
-    // timer fires just as it returns.
+    // The callback may still hold this flag as this call returns.
     let woke = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&woke);
     if after(duration, move || flag.store(true, Ordering::Release)).is_err() {
@@ -426,8 +386,7 @@ pub fn sleep(duration: Duration) {
     }
 
     loop {
-        // Masked while checking, so the wake-up cannot slip in between the
-        // check and the idle: the idle re-enables interrupts atomically.
+        // Mask interrupts to avoid missing a wake-up between checking and sleeping.
         cpu::irq_disable();
         if woke.load(Ordering::Acquire) {
             cpu::irq_enable();
@@ -441,27 +400,24 @@ fn busy_wait(duration: Duration) {
     delay_us(u64::try_from(duration.as_micros()).unwrap_or(u64::MAX));
 }
 
-// -------------------------------- Hardware --------------------------------
-
-/// The one-shot event timer a driver provided. Arming it before [`init`] has
-/// run is harmless: until then no timer is armed.
+/// Driver-provided one-shot event timer.
 mod backend {
     use super::*;
 
-    /// Prepares the event timer, left disarmed, and returns its interrupt.
+    /// Initializes the disarmed timer and returns its IRQ.
     pub fn init() -> Result<Irq, TimerError> {
         event_timer::primary().ok_or(TimerError::NoEventSource)?.init().ok_or(TimerError::NoEventSource)
     }
 
-    /// Arms the event timer for `deadline_ns` (the [`now_ns`] time base),
-    /// replacing any earlier setting. A deadline in the past fires right away.
+    /// Arms the timer for `deadline_ns`, replacing any existing deadline. Past
+    /// deadlines fire immediately.
     pub fn arm(deadline_ns: u64) {
         if let Some(timer) = event_timer::primary() {
             timer.arm(deadline_ns);
         }
     }
 
-    /// Stops the event timer and clears its interrupt.
+    /// Disarms the event timer and clears its interrupt.
     pub fn disarm() {
         if let Some(timer) = event_timer::primary() {
             timer.disarm();
@@ -474,8 +430,6 @@ pub fn ns_to_ticks(ns: u64, hz: u64) -> u64 {
     let ticks = (ns as u128 * hz as u128) / 1_000_000_000;
     u64::try_from(ticks).unwrap_or(u64::MAX)
 }
-
-// -------------------------------- Clock --------------------------------
 
 pub fn ticks_to_ns(ticks: u64, hz: u64) -> u64 {
     if hz == 0 {

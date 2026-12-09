@@ -1,4 +1,4 @@
-//! Drivers for hardware only PCs have.
+//! Drivers for x86_64 hardware.
 
 pub mod acpi_power;
 pub mod apic;

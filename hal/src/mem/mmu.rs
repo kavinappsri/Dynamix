@@ -1,15 +1,15 @@
-//! The MMU, forwarded to the architecture backend.
+//! MMU interface forwarded to the architecture backend.
 //!
-//! Every backend (`arch::mmu`) exposes the same functions with the same
-//! signatures, so this module is just a re-export plus the shared error type.
+//! Each `arch::mmu` backend exposes the same functions, so this module re-exports
+//! them and defines the shared error type.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MmuError {
-    /// [`init()`] was either not called or failed
+    /// [`init()`] has not been called or did not succeed.
     MmuNotReady,
-    /// [`init()`] was already called
+    /// [`init()`] has already been called.
     AlreadyInitialized,
-    /// No More memory for page tables (use the allocator or increase size)
+    /// No space remains for page tables.
     OutOfTableSpace,
     /// A remap touched memory that is not mapped.
     NotMapped,
@@ -31,15 +31,15 @@ impl_error!(MmuError {
 use crate::util::error::impl_error;
 use crate::arch::mmu as arch;
 
-/// Brings the MMU (or the CPU-side paging setup) to its working state.
+/// Initializes the MMU or CPU-side paging setup.
 pub use arch::init;
-/// Whether the `map_*` functions can be used yet.
+/// Returns whether the `map_*` functions are ready to use.
 pub use arch::is_ready;
-/// Maps a range as device memory (identity mapped).
+/// Identity-maps a range as device memory.
 pub use arch::map_device;
-/// Maps a range as ordinary cacheable memory (identity mapped).
+/// Identity-maps a range as ordinary cacheable memory.
 pub use arch::map_normal;
-/// Maps a range as non-cacheable memory (identity mapped).
+/// Identity-maps a range as non-cacheable memory.
 pub use arch::map_normal_nc;
 /// Changes an already mapped range to ordinary cacheable memory.
 pub use arch::remap_normal;
@@ -47,6 +47,6 @@ pub use arch::remap_normal;
 pub use arch::remap_normal_nc;
 /// Converts a kernel virtual address to its physical address.
 pub use arch::va_to_pa;
-/// Physical range of the kernel image, including its boot stack and static
-/// tables. Must be reserved from the physical allocator.
+/// Returns the physical range occupied by the kernel image, including its boot
+/// stack and static tables. Reserve this range from the physical allocator.
 pub use arch::kernel_image_range;

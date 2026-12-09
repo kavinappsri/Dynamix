@@ -13,7 +13,7 @@ use crate::device::provider;
 use crate::util::queue::{EventQueue, QueueStats};
 
 const EVENT_SIZE: usize = 8;
-/// Events kept for a reader that is slow to come.
+/// Buffered keyboard events.
 const EVENT_QUEUE_SIZE: usize = 64;
 const EV_KEY: u16 = 1;
 
@@ -35,7 +35,7 @@ struct VirtioKeyboard {
 }
 
 impl VirtioKeyboard {
-    /// Whether there is no interrupt, so nothing is read unless someone asks.
+    /// Whether reads must poll because no interrupt is available.
     fn needs_polling(&self) -> bool {
         !self.irq_driven.load(Ordering::Acquire)
     }
@@ -45,7 +45,7 @@ impl VirtioKeyboard {
         self.service();
     }
 
-    /// Pushes every event the device has delivered and gives the buffers back.
+    /// Queues completed events and returns their buffers to the device.
     fn service(&self) {
         let mut recycled = false;
         while let Some((id, _len)) = self.queue.pop_used() {
@@ -96,7 +96,7 @@ fn on_irq(keyboard: &VirtioKeyboard) -> IrqStatus {
     IrqStatus::Handled
 }
 
-/// Whether the device can send the letter keys.
+/// Checks whether the device supports letter keys.
 fn is_keyboard(transport: &Transport) -> bool {
     let regs = transport.regs();
     regs.write8(CONFIG_SELECT, CONFIG_EV_BITS);
@@ -134,7 +134,7 @@ fn probe(dev: &'static Device) -> Result<(), ProbeError> {
             events: EventQueue::new(KeyEvent::NONE),
         }));
 
-    // No usable interrupt is not fatal: the keyboard is polled instead.
+    // Fall back to polling if no usable interrupt is available.
     if interrupts::request(dev, 0, move |_irq| on_irq(keyboard)).is_ok() {
         keyboard.irq_driven.store(true, Ordering::Release);
     }

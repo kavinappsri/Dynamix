@@ -1,10 +1,4 @@
-//! Append-only lists of things that live for the rest of the boot.
-//!
-//! Devices and the instances drivers create are never removed (there is no
-//! unbinding yet), so a list is just nodes that are allocated once, leaked, and
-//! linked in at the tail. Readers walk it without locks and without
-//! allocating, which is what the panic and fault paths need from the console.
-//! Adding needs the heap, so drivers can only register once it is up.
+//! Append-only lists
 
 use alloc::boxed::Box;
 use core::ptr;
@@ -17,7 +11,7 @@ struct Node<T: 'static> {
     next: AtomicPtr<Node<T>>,
 }
 
-/// A list that only ever grows. Iteration order is insertion order.
+/// An append-only list
 pub struct AppendList<T: 'static> {
     head: AtomicPtr<Node<T>>,
 }
@@ -27,16 +21,16 @@ impl<T: 'static> AppendList<T> {
         Self { head: AtomicPtr::new(ptr::null_mut()) }
     }
 
-    /// Adds `value` at the end and returns a reference that stays valid forever.
+    /// Appends `value` and returns a `'static` reference to it.
     pub fn push(&self, value: T) -> &'static T {
         let node = Box::into_raw(Box::new(Node { value, next: AtomicPtr::new(ptr::null_mut()) }));
 
         let mut link = &self.head;
         loop {
             match link.compare_exchange(ptr::null_mut(), node, Ordering::AcqRel, Ordering::Acquire) {
-                // SAFETY: `node` was leaked just above and is never freed.
+                // SAFETY: `node` was leaked above and is never freed.
                 Ok(_) => return unsafe { &(*node).value },
-                // SAFETY: a non-null link points at a leaked node.
+                // SAFETY: a non-null link points to a leaked node.
                 Err(existing) => link = unsafe { &(*existing).next },
             }
         }
@@ -76,24 +70,23 @@ impl<T: 'static> Iterator for Iter<T> {
         if self.next.is_null() {
             return None;
         }
-        // SAFETY: non-null links point at leaked, fully initialized nodes.
+        // SAFETY: a non-null link points to a leaked, fully initialized node.
         let node = unsafe { &*self.next };
         self.next = node.next.load(Ordering::Acquire);
         Some(&node.value)
     }
 }
 
-/// One instance a driver created for a device.
+/// A driver instance for a device.
 pub struct Entry<T: ?Sized + 'static> {
     pub device: &'static Device,
     pub handle: &'static T,
 }
 
-/// Every instance of one kind of driver (all the serial ports, all the
-/// displays, ...), in the order they were bound.
+/// Instances of one driver kind, in binding order.
 pub struct Class<T: ?Sized + 'static> {
     list: AppendList<Entry<T>>,
-    /// The instance firmware says to use, if it said.
+    /// The instance to use if firmware selected one.
     preferred: AtomicPtr<Entry<T>>,
 }
 
@@ -110,19 +103,19 @@ impl<T: ?Sized + 'static> Class<T> {
         self.list.iter()
     }
 
-    /// The instance the kernel uses: the one firmware [preferred](Self::prefer)
-    /// if it named one, else the first that was bound.
+    /// Returns the preferred instance, or the first bound instance if none was
+    /// preferred.
     pub fn primary(&self) -> Option<&'static T> {
         let preferred = self.preferred.load(Ordering::Acquire);
         if !preferred.is_null() {
-            // SAFETY: only `prefer` stores here, and only a reference to a
-            // list entry, which is never freed.
+            // SAFETY: only `prefer` stores here, and it accepts a `'static`
+            // reference, so the entry is never freed.
             return Some(unsafe { (*preferred).handle });
         }
         self.list.first().map(|entry| entry.handle)
     }
 
-    /// Makes `entry`, which must come from this class, the primary instance.
+    /// Sets `entry` as the preferred instance
     pub fn prefer(&self, entry: &'static Entry<T>) {
         self.preferred.store(ptr::from_ref(entry).cast_mut(), Ordering::Release);
     }

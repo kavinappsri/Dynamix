@@ -17,8 +17,7 @@ const WIDTH: usize = 1280;
 const HEIGHT: usize = 800;
 const PIXEL_COUNT: usize = WIDTH * HEIGHT;
 
-// Byte-level payload defined by QEMU's `etc/ramfb` fw_cfg file.
-// Has no trailing padding - QEMU expects only 28 bytes.
+// QEMU's `etc/ramfb` payload is exactly 28 bytes with no trailing padding.
 #[repr(C, packed)]
 struct RamFbConfig {
     address: u64,
@@ -31,13 +30,13 @@ struct RamFbConfig {
 
 const _: () = assert!(size_of::<RamFbConfig>() == 28);
 
-/// Frames the pixel buffer takes, as a buddy-allocator order.
+/// Buddy-allocator order for the pixel buffer.
 const FRAMEBUFFER_ORDER: usize = (PIXEL_COUNT * size_of::<u32>())
     .div_ceil(pmm::FRAME_SIZE)
     .next_power_of_two()
     .trailing_zeros() as usize;
 
-/// QEMU RAM framebuffer implementation hidden behind [`Framebuffer`].
+/// QEMU RAM framebuffer.
 struct RamFb {
     pixels: *mut u32,
 }
@@ -51,11 +50,11 @@ impl RamFb {
         let selector = fw_cfg
             .find_file(RAMFB_FILE)
             .map_err(|_| ProbeError::InitFailed)?
-            // A fw_cfg without a ramfb file is a machine with no such display.
+            // No RAM framebuffer is available.
             .ok_or(ProbeError::NotPresent)?;
 
         let frame = pmm::alloc_frames(FRAMEBUFFER_ORDER).map_err(|_| ProbeError::MappingFailed)?;
-        // RAM from the physical allocator is identity mapped.
+        // Allocated RAM is identity-mapped.
         let address = frame.addr().as_usize();
         let pixels = address as *mut u32;
         // SAFETY: the block is ours, mapped, and `PIXEL_COUNT` pixels fit in it.
@@ -129,7 +128,7 @@ impl Framebuffer for RamFb {
 }
 
 fn probe(dev: &'static Device) -> Result<(), ProbeError> {
-    // Spawned by the `fw_cfg` driver, whose device is this one's parent.
+    // The parent `fw_cfg` device provides this framebuffer's configuration.
     let fw_cfg: &FwCfg = provider::get(dev.parent().ok_or(ProbeError::Firmware)?)?;
     framebuffer::register(dev, RamFb::configure(fw_cfg)?);
     Ok(())

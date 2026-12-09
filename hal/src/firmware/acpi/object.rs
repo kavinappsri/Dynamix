@@ -1,8 +1,4 @@
-//! Running AML objects: methods like `_Q3A`, or reading a value like `_GPE`.
-//!
-//! This can currently run one and ignore the result, or read
-//! one integer. Decoding the whole zoo of AML result types would
-//! go here too when we need it.
+//! Evaluating ACPI AML objects.
 
 use alloc::vec::Vec;
 use core::mem::{MaybeUninit, size_of};
@@ -16,29 +12,23 @@ use super::raw::{c_name, check};
 use super::AcpiError;
 
 impl Device {
-    /// Runs the method `name` (a path relative to the device, like `_Q3A`)
-    /// with no arguments and throws away what it returns.
-    ///
-    /// Runs AML, so it can be slow and it can fail on bad firmware.
-    /// `NotFound` means the device has no such object.
+    /// Runs the no-argument method `name` and discards its result.
     pub fn evaluate(&self, name: &str) -> Result<(), AcpiError> {
         let name = c_name::<32>(name)?;
-        // SAFETY: valid handle, NUL-terminated name, no arguments, no result wanted.
+        // SAFETY: valid handle, NUL-terminated name, and no argument or result buffers.
         check(unsafe {
             sys::AcpiEvaluateObject(self.handle.as_ptr(), name.as_ptr().cast_mut().cast(), ptr::null_mut(), ptr::null_mut())
         })
     }
 
-    /// Reads the integer `name` (a path relative to the device, like `_GPE`).
-    /// Anything that is not an integer fails with `Status(AE_TYPE)`.
+    /// Evaluates `name` as an integer.
     pub fn evaluate_integer(&self, name: &str) -> Result<u64, AcpiError> {
         let name = c_name::<32>(name)?;
         let mut object = MaybeUninit::<sys::ACPI_OBJECT>::zeroed();
         let mut buffer =
             sys::ACPI_BUFFER { Length: size_of::<sys::ACPI_OBJECT>() as _, Pointer: object.as_mut_ptr().cast() };
 
-        // SAFETY: valid handle and NUL-terminated name; the buffer is big
-        // enough for any integer object, which ACPICA copies into it.
+        // SAFETY: valid handle and NUL-terminated name; the buffer fits an integer object.
         check(unsafe {
             sys::AcpiEvaluateObjectTyped(
                 self.handle.as_ptr(),
@@ -48,21 +38,17 @@ impl Device {
                 sys::ACPI_TYPE_INTEGER,
             )
         })?;
-        // SAFETY: the typed evaluation succeeded, so ACPICA wrote an
-        // integer object.
+        // SAFETY: successful typed evaluation wrote an integer object.
         Ok(unsafe { (*object.as_ptr()).Integer.Value })
     }
 
-    ///  the entries of `_DEP` that are device references
-    /// `NotFound` if the device has no `_DEP`.
-    ///
-    /// Runs AML.
+    /// Returns device references in `_DEP`. Runs AML.
     pub fn dependencies(&self) -> Result<Vec<Device>, AcpiError> {
         let name = c_name::<32>("_DEP")?;
-        // ACPICA allocates a buffer of the right size when the length is -1.
+        // A length of -1 lets ACPICA allocate the buffer.
         let mut buffer = sys::ACPI_BUFFER { Length: usize::MAX as _, Pointer: ptr::null_mut() };
 
-        // SAFETY: valid handle and NUL-terminated name; ACPICA fills in `buffer`.
+        // SAFETY: valid handle and NUL-terminated name; ACPICA fills `buffer`.
         check(unsafe {
             sys::AcpiEvaluateObjectTyped(
                 self.handle.as_ptr(),
@@ -74,9 +60,8 @@ impl Device {
         })?;
         let result = ReturnBuffer(NonNull::new(buffer.Pointer).ok_or(AcpiError::NotFound)?);
 
-        // SAFETY: the typed evaluation succeeded, so the buffer holds a
-        // package object whose `Count` elements follow it in the same
-        // allocation, which `result` keeps alive.
+        // SAFETY: successful typed evaluation returned a package; `result`
+        // keeps its elements' allocation alive.
         let elements = unsafe {
             let package = (*result.0.as_ptr().cast::<sys::ACPI_OBJECT>()).Package;
             if package.Elements.is_null() {
@@ -88,11 +73,11 @@ impl Device {
 
         let mut devices = Vec::new();
         for element in elements {
-            // SAFETY: `Type` is the tag every variant of the union starts with.
+            // SAFETY: `Type` is the tag at the start of every union variant.
             if unsafe { element.Type } != sys::ACPI_TYPE_LOCAL_REFERENCE {
                 continue;
             }
-            // SAFETY: it is a reference, so `Reference` is the live variant.
+            // SAFETY: the tag identifies `Reference` as the active variant.
             let handle = unsafe { element.Reference.Handle };
             if let Some(handle) = NonNull::new(handle) {
                 devices.try_reserve(1).map_err(|_| AcpiError::NoMemory)?;
@@ -103,7 +88,7 @@ impl Device {
     }
 }
 
-/// A result buffer ACPICA allocated for us, freed on drop.
+/// ACPICA result buffer, freed on drop.
 struct ReturnBuffer(NonNull<core::ffi::c_void>);
 
 impl Drop for ReturnBuffer {

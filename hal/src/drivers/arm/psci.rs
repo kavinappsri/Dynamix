@@ -1,6 +1,4 @@
-//! PSCI, the firmware interface ARM systems use to power off.
-//!
-//! The node's `method` says whether calls go through `hvc` or `smc`.
+//! ARM firmware power-off interface. The device tree's `method` selects `hvc` or `smc`.
 
 use crate::arch::smccc;
 use crate::driver;
@@ -12,7 +10,7 @@ use crate::runtime::power::PowerError;
 /// PSCI `SYSTEM_OFF`, the 32-bit calling convention's function id.
 const SYSTEM_OFF: u32 = 0x8400_0008;
 
-/// The conduit PSCI calls travel over, as the device tree's `method` names it.
+/// Conduit selected by the device tree's `method` property.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PsciMethod {
     Hvc,

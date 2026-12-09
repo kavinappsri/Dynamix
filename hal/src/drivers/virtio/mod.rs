@@ -1,7 +1,7 @@
-//! virtio over memory-mapped transports
+//! Virtio over memory-mapped transports.
 
 
-#![allow(dead_code)] // all codes documented, not used on platforms without virtio
+#![allow(dead_code)] // Shared code is unused on platforms without virtio.
 
 #[cfg(feature = "driver-virtio-input")]
 mod input;
@@ -129,14 +129,13 @@ impl Transport {
     }
 }
 
-/// Entries in every queue this module sets up. Small on purpose; the drivers
-/// so far keep a handful of buffers outstanding.
+/// Number of entries in each queue.
 pub(crate) const QUEUE_SIZE: u16 = 16;
 
-/// Offset in the queue's memory where free space for buffers starts.
+/// Offset where queue buffer space starts.
 const SCRATCH_OFFSET: usize = pmm::FRAME_SIZE + 512;
 
-/// One split virtqueue of [`QUEUE_SIZE`] entries, in two frames:
+/// Split virtqueue of [`QUEUE_SIZE`] entries, in two frames:
 ///
 /// ```text
 /// 0      descriptor table (256 bytes)
@@ -188,12 +187,12 @@ impl Queue {
         Ok(queue)
     }
 
-    /// Start of the free space after the rings; at least 3 KiB.
+    /// Start of the buffer area after the rings.
     pub(crate) fn scratch(&self) -> usize {
         self.base + SCRATCH_OFFSET
     }
 
-    /// Describes `buffer` (device-writable, `len` bytes) as descriptor `id`.
+    /// Sets descriptor `id` to a device-writable buffer.
     pub(crate) fn set_device_buffer(&self, id: u16, buffer: usize, len: u32) {
         let at = (self.base + usize::from(id) * 16) as *mut u8;
         // SAFETY: `id < QUEUE_SIZE` by the callers' construction, so the
@@ -226,7 +225,7 @@ impl Queue {
         transport.regs.write32(QUEUE_NOTIFY, u32::from(self.index));
     }
 
-    /// The next descriptor the device has finished with, and how many bytes it wrote.
+    /// Returns the next completed descriptor and number of bytes written.
     pub(crate) fn pop_used(&self) -> Option<(u16, u32)> {
         fence(Ordering::SeqCst);
         let used = self.base + Self::USED;
@@ -257,14 +256,13 @@ fn probe(dev: &'static Device) -> Result<(), ProbeError> {
         _ => return Err(ProbeError::Firmware),
     };
 
-    // QEMU's `virt` has 32 slots and most of them are empty; that is a slot
-    // with nothing behind it, not a failure.
+    // Empty QEMU `virt` slots are not probe failures.
     let child = match regs.read32(DEVICE_ID) {
         DEVICE_INPUT => ("virtio-input", "virtio,input"),
         _ => return Ok(()),
     };
 
-    // Defers until the interrupt controller this slot's line goes to has bound.
+    // Defer until the interrupt controller is ready.
     let irq = dev.irq(0)?;
     provider::register(dev, Transport { regs, modern });
     dev.spawn(child.0, &[child.1], &[Resource::Irq(irq)]);

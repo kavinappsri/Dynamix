@@ -1,4 +1,4 @@
-//! Matching devices to drivers and running their probes.
+//! Matches devices to drivers and runs their probes.
 
 use alloc::vec::Vec;
 
@@ -7,20 +7,18 @@ use crate::device::driver::{self, DriverInfo, Match, ProbeError};
 use crate::runtime::interrupts::{self, IrqError};
 use crate::runtime::klog::{self, Level, Source};
 
-/// What [`super::init`] managed.
+/// Results of [`super::init`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Report {
-    /// Devices the firmware described.
+    /// Enumerated devices.
     pub devices: usize,
-    /// Devices a driver took.
+    /// Bound devices.
     pub bound: usize,
-    /// Devices a driver matched but could not start (including ones still
-    /// waiting for a dependency at the end).
+    /// Matched devices that failed to start or remained deferred.
     pub failed: usize,
 }
 
-/// How well `driver` fits `device`: the position of the best match in the
-/// device's id list, so the most specific id wins. `None` if it does not fit.
+/// Returns the best matching ID's position; lower positions are more specific.
 fn score(device: &Device, driver: &DriverInfo) -> Option<usize> {
     driver
         .matches
@@ -38,14 +36,13 @@ fn score(device: &Device, driver: &DriverInfo) -> Option<usize> {
         .min()
 }
 
-/// Tries the drivers that fit `device`, best fit first. Returns whether it
-/// ended up bound.
+/// Tries matching drivers, best fit first. Returns whether one bound.
 fn attempt(device: &'static Device, table: &'static [DriverInfo]) -> bool {
     let mut candidates: Vec<(usize, &'static DriverInfo)> = table
         .iter()
         .filter_map(|driver| score(device, driver).map(|score| (score, driver)))
         .collect();
-    // Stable, so equally good drivers are tried in table order.
+    // Preserve table order for equally good matches.
     candidates.sort_by_key(|(score, _)| *score);
 
     if candidates.is_empty() {
@@ -82,8 +79,7 @@ fn attempt(device: &'static Device, table: &'static [DriverInfo]) -> bool {
     false
 }
 
-/// Probes every device, repeating until a whole pass binds nothing new, so a
-/// driver that deferred gets another go once its dependency has appeared.
+/// Repeats probing until no new device binds, retrying deferred drivers.
 pub(super) fn probe_all() -> Report {
     let table = driver::table();
 

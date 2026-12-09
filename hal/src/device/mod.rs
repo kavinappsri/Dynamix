@@ -1,4 +1,4 @@
-//! The device model
+//! Firmware-described devices and driver binding.
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -44,7 +44,6 @@ pub struct IoPorts {
 }
 
 impl IoPorts {
-    // Only ACPI describes I/O ports.
     pub(crate) const fn new(base: u16, count: u16) -> Self {
         Self { base, count }
     }
@@ -65,15 +64,12 @@ pub enum Resource {
     Mem(PhysRange),
     /// A window of x86 I/O ports.
     Io(IoPorts),
-    /// An interrupt line, already in the controller's numbering (ACPI's
-    /// global system interrupts). A device tree names its interrupts in cells
-    /// only the controller can read, so those are resolved on request by
-    /// [`Device::irq`] instead.
+    /// An ACPI interrupt in controller numbering. Device-tree interrupts are
+    /// decoded on request by [`Device::irq`].
     Irq(IrqSpec),
 }
 
-/// A register window that has been mapped as device memory. Only
-/// [`Device::mem`] makes one, which is what makes [`DeviceMem::mmio`] safe.
+/// A register window mapped as device memory. Only [`Device::mem`] creates one.
 #[derive(Clone, Copy, Debug)]
 pub struct DeviceMem {
     range: PhysRange,
@@ -96,15 +92,14 @@ impl DeviceMem {
         self.range.is_empty()
     }
 
-    /// Register access to the window.
+    /// Creates an MMIO handle for this window.
     pub fn mmio(&self) -> Mmio {
-        // SAFETY: the window came from the firmware description and was
-        // mapped as device memory when this value was made.
+        // SAFETY: this firmware-described window was mapped as device memory when created.
         unsafe { Mmio::new(self.base()) }
     }
 }
 
-/// A device tree node, with what a walk down from the root learned about it.
+/// A device-tree node and its inherited interrupt parent.
 #[derive(Clone, Copy)]
 pub struct FdtOrigin {
     node: crate::firmware::dtb::Node<'static>,
@@ -118,13 +113,9 @@ pub enum Origin {
     Fdt(FdtOrigin),
     /// An entry in the ACPI namespace.
     Acpi(crate::firmware::acpi::Device),
-    /// Hardware ACPI describes in a table instead of the namespace (the
-    /// local and I/O APICs in the MADT, power management in the FADT). The
-    /// device's only id is the table's signature.
+    /// Hardware described by an ACPI table; the table signature is its ID.
     AcpiTable,
-    /// Announced by the driver of another device (`by`), because that driver
-    /// found something firmware does not describe: the RAM framebuffer
-    /// inside QEMU's `fw_cfg`, or an SoC block the board's tree leaves out.
+    /// Announced by another device's driver because firmware did not describe it.
     Spawned { by: &'static Device },
 }
 
@@ -183,13 +174,12 @@ impl Device {
         self.id
     }
 
-    /// A name for logs: the node name, or the `_HID`.
+    /// Device-tree node name or ACPI `_HID`, for logs.
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// What the device calls itself, most specific first: the device tree's
-    /// `compatible` list, or ACPI's `_HID` followed by its `_CID`s.
+    /// Device identifiers, most specific first.
     pub fn ids(&self) -> &[String] {
         &self.ids
     }
@@ -223,8 +213,7 @@ impl Device {
         *self.state.lock() = state;
     }
 
-    /// Everything the device uses. For ACPI this evaluates `_CRS` the first
-    /// time it is asked, so devices no driver wants never run any AML.
+    /// Device resources. ACPI `_CRS` is evaluated on first access.
     pub fn resources(&self) -> Result<&'static [Resource], ProbeError> {
         let mut slot = self.resources.lock();
         if let Some(list) = *slot {
@@ -232,13 +221,9 @@ impl Device {
         }
 
         let loaded = match &self.origin {
-            // Device tree resources are read when the device is made.
             Origin::Fdt(_) => Vec::new(),
             Origin::Acpi(device) => acpi::load_resources(device).map_err(|_| ProbeError::Firmware)?,
-            // Tables describe their hardware to the driver that knows the
-            // table, not as resources.
             Origin::AcpiTable => Vec::new(),
-            // A spawned device is given its resources when it is made.
             Origin::Spawned { .. } => Vec::new(),
         };
         let list: &'static [Resource] = Box::leak(loaded.into_boxed_slice());
@@ -246,8 +231,7 @@ impl Device {
         Ok(list)
     }
 
-    /// The `index`th register window (counting only windows, in the order the
-    /// firmware lists them), mapped as device memory.
+    /// Maps the `index`th memory window as device memory.
     pub fn mem(&self, index: usize) -> Result<DeviceMem, ProbeError> {
         let range = self
             .resources()?
@@ -263,9 +247,7 @@ impl Device {
         Ok(DeviceMem { range })
     }
 
-    /// The register window that starts at physical address `base`, mapped as
-    /// device memory, for drivers that already know the address from a table
-    /// of their own and want the device to vouch for it.
+    /// Maps the described memory window at physical address `base`.
     pub fn mem_at(&self, base: usize) -> Result<DeviceMem, ProbeError> {
         let range = self
             .resources()?
@@ -280,7 +262,7 @@ impl Device {
         Ok(DeviceMem { range })
     }
 
-    /// The `index`th I/O port window.
+    /// Returns the `index`th I/O port window.
     pub fn io(&self, index: usize) -> Result<IoPorts, ProbeError> {
         self.resources()?
             .iter()
@@ -292,8 +274,7 @@ impl Device {
             .ok_or(ProbeError::MissingResource)
     }
 
-    /// The device whose driver announced this one with [`Device::spawn`], if
-    /// that is where it came from.
+    /// Parent device, if this device was spawned by another driver's probe.
     pub fn parent(&self) -> Option<&'static Device> {
         match &self.origin {
             Origin::Spawned { by } => Some(by),
@@ -301,10 +282,7 @@ impl Device {
         }
     }
 
-    /// Announces a device that no firmware table describes and that this
-    /// device's driver found: `ids` are what drivers match it by
-    /// ([`Match::Spawned`](crate::device::driver::Match::Spawned)), and
-    /// `resources` what it uses, if anything.
+    /// Announces a device not described by firmware, with IDs and resources for driver matching.
     pub fn spawn(&'static self, name: &str, ids: &[&str], resources: &[Resource]) -> &'static Device {
         register(Device::new(
             String::from(name),
@@ -314,12 +292,8 @@ impl Device {
         ))
     }
 
-    /// Like [`spawn`](Self::spawn), unless a device that already has `ids[0]`
-    /// exists, whether firmware described it or another driver spawned it:
-    /// that one is returned instead. For a block several consumers need, which
-    /// the first one to be probed announces and the rest find.
-    ///
-    /// Probing is single-threaded, so the check and the spawn cannot race.
+    /// Announces a device unless one with `ids[0]` already exists, in which case it is returned.
+    /// Probing is single-threaded, so the check cannot race.
     pub fn spawn_once(&'static self, name: &str, ids: &[&str], resources: &[Resource]) -> &'static Device {
         let existing = ids
             .first()
@@ -330,8 +304,7 @@ impl Device {
         }
     }
 
-    /// The device that `link` says provides what this device calls `name`
-    /// (`clock-names`, say): the device tree way of finding a provider.
+    /// Resolves the named device-tree provider link.
     pub fn fdt_link(&self, link: &FdtLink, name: &str) -> Result<&'static Device, ProbeError> {
         #[allow(irrefutable_let_patterns)]
         if let Origin::Fdt(origin) = &self.origin {
@@ -340,14 +313,9 @@ impl Device {
         Err(ProbeError::MissingResource)
     }
 
-    /// The device named by the `index`th entry of this device's `_DEP`: the
-    /// ACPI way of saying "I need that device", which makes it the one to ask
-    /// for a provider.
-    ///
-    /// [`ProbeError::MissingResource`] if there is no such entry (or the
-    /// device is not from the namespace), [`ProbeError::NotPresent`] if the
-    /// device it names is one this kernel made no device for (it has no
-    /// `_HID`).
+    /// Resolves the `index`th ACPI `_DEP` entry.
+    /// Returns [`ProbeError::MissingResource`] if absent or non-ACPI, and
+    /// [`ProbeError::NotPresent`] if no device was enumerated for it.
     pub fn acpi_dependency(&self, index: usize) -> Result<&'static Device, ProbeError> {
         let Origin::Acpi(device) = &self.origin else {
             return Err(ProbeError::MissingResource);
@@ -363,16 +331,11 @@ impl Device {
             .ok_or(ProbeError::NotPresent)
     }
 
-    /// The `index`th interrupt line, in the numbering of the controller that
-    /// serves it.
+    /// The `index`th interrupt in its controller's numbering.
     ///
-    /// ACPI already numbers its interrupts that way. A device tree writes them
-    /// as cells only the interrupt controller can read, so this asks the
-    /// controller's driver to decode them: [`ProbeError::Defer`] means that
-    /// driver has not bound yet.
+    /// Device-tree specifiers are decoded by the controller; [`ProbeError::Defer`]
+    /// means its driver has not bound yet.
     pub fn irq(&self, index: usize) -> Result<IrqSpec, ProbeError> {
-        // Only x86 has another kind of origin; ACPI's interrupts are in its
-        // resources, below.
         #[allow(irrefutable_let_patterns)]
         if let Origin::Fdt(origin) = &self.origin {
             return fdt::irq(origin, index);
@@ -397,7 +360,7 @@ impl fmt::Debug for Device {
 
 static DEVICES: AppendList<&'static Device> = AppendList::new();
 
-/// Every device found at boot, in the order the firmware lists them.
+/// Devices found at boot, in enumeration order.
 pub fn devices() -> impl Iterator<Item = &'static Device> {
     DEVICES.iter().copied()
 }
@@ -409,10 +372,7 @@ fn register(device: Device) -> &'static Device {
     device
 }
 
-/// Reads the firmware description into devices and probes a driver for each.
-///
-/// Needs the heap. Call once, after [`HardwareDescription::init`]; the
-/// architecture does not matter to the caller.
+/// Enumerates devices and probes drivers. Call once after [`HardwareDescription::init`].
 pub fn init(hardware: &HardwareDescription<'static>) -> Result<Report, HardwareError> {
     match hardware {
         HardwareDescription::Fdt(dtb) => fdt::enumerate(dtb),

@@ -1,6 +1,5 @@
-//! Time for x86_64: busy-waits and the clock, on the TSC (calibrated against
-//! the PIT). The interrupt-driven event timer is the local APIC's, a driver:
-//! `drivers::x86::lapic_timer`.
+//! x86_64 TSC clock and busy-waits, calibrated against the PIT.
+//! The local APIC driver provides the interrupt-driven event timer.
 
 
 use core::arch::asm;
@@ -64,7 +63,7 @@ fn calibrate() -> Option<u64> {
         outb(PORT_B, saved);
 
         let ticks = end.wrapping_sub(start);
-        // ticks / (COUNT / PIT_HZ) seconds, kept in integers.
+        // Convert elapsed ticks to ticks per second.
         Some(ticks * PIT_HZ / CALIBRATION_COUNT as u64)
     }
 }
@@ -72,9 +71,8 @@ fn calibrate() -> Option<u64> {
 fn tsc_hz() -> u64 {
     match TSC_HZ.load(Ordering::Relaxed) {
         0 => {
-            // Calibration owns the PIT for ~20 ms. Keep interrupts masked so a
-            // handler that reads the clock cannot start a second calibration
-            // on top of this one.
+            // Keep interrupts masked during PIT calibration to prevent a
+            // handler from starting a second calibration.
             let state = crate::arch::cpu::irq_save();
             let hz = match TSC_HZ.load(Ordering::Relaxed) {
                 0 => {

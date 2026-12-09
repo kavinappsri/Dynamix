@@ -1,5 +1,5 @@
 #[cfg(feature = "driver-dw-8250")]
-/// DesignWare 8250 UART Core
+/// DesignWare 8250 UART.
 pub mod dw_8250;
 
 #[cfg(all(feature = "driver-ns16550", target_arch = "x86_64"))]

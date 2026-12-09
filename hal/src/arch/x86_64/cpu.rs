@@ -20,13 +20,12 @@ pub fn hlt_frvr() -> ! {
 #[derive(Clone, Copy, Debug)]
 pub struct IrqState(usize);
 
-/// Masks interrupts on the current core and returns what the state was
-/// before.
+/// Masks interrupts and returns their previous state.
 #[inline]
 pub fn irq_save() -> IrqState {
     let flags: usize;
-    // SAFETY: push/pop are balanced; `cli` only masks interrupts. Memory is
-    // deliberately not declared untouched so this acts as a compiler barrier.
+    // SAFETY: push/pop are balanced; `cli` masks interrupts. Leaving memory
+    // unspecified makes this a compiler barrier.
     unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags) };
     IrqState(flags)
 }
@@ -65,9 +64,8 @@ pub fn irqs_enabled() -> bool {
 /// Unmasks interrupts and idles the core until one arrives.
 #[inline]
 pub fn irq_enable_and_wait() {
-    // SAFETY: idles the core and unmasks interrupts, nothing else. The
-    // instruction after `sti` runs before any interrupt is taken, so `hlt` is
-    // reached with the wake-up still pending.
+    // SAFETY: `sti` delays interrupt delivery through `hlt`, so a pending
+    // interrupt wakes the core.
     unsafe { asm!("sti", "hlt", options(nomem, nostack)) };
 }
 
@@ -83,11 +81,8 @@ const IA32_GS_BASE: u32 = 0xC000_0101;
 
 /// Makes `base` this core's per-CPU block.
 ///
-/// The first machine word at `base` is reserved for the architecture: this
-/// stores `base` itself there, so that [`percpu_base`] is a single `gs:[0]`
-/// load. Call it once per core, after the GDT is loaded (reloading a segment
-/// register is what could clobber the base on some CPUs; the kernel only
-/// reloads `ds`, `es` and `ss`).
+/// Stores `base` in its first word so [`percpu_base`] can load it from `gs:[0]`.
+/// Call once per core after loading the GDT; reloading `gs` can replace its base.
 ///
 /// # Safety
 /// `base` must be a valid, 8-byte aligned, writable address that stays valid
@@ -109,12 +104,8 @@ pub unsafe fn set_percpu_base(base: usize) {
     };
 }
 
-/// The value passed to [`set_percpu_base`] on this core, or garbage if it was
-/// never called (the caller keeps track of that).
-///
-/// Not `pure`: after a context switch the same code can run on another core
-/// and must read that core's value, so the compiler may not reuse an earlier
-/// result across anything that can reschedule.
+/// Returns this core's per-CPU base, or an unspecified value before setup.
+/// Not pure: a context switch may move the caller to another core.
 #[inline]
 pub fn percpu_base() -> usize {
     let base: usize;

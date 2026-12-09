@@ -1,5 +1,4 @@
-//! The SPCR (Serial Port Console Redirection table): which serial port the
-//! firmware itself uses as its console, and so which one we should too.
+//! Serial console address from the ACPI SPCR table.
 
 use core::mem::size_of;
 
@@ -27,8 +26,7 @@ pub enum SerialAddress {
 const SPACE_SYSTEM_MEMORY: u8 = 0;
 const SPACE_SYSTEM_IO: u8 = 1;
 
-/// Fixed part of the table ahead of the port's address: the header, the
-/// interface type and three reserved bytes.
+/// Offset of the port address after the header, interface type, and reserved bytes.
 const PORT_OFFSET: usize = size_of::<sys::ACPI_TABLE_HEADER>() + 4;
 
 /// Reads where the SPCR says the console serial port is.
@@ -41,7 +39,7 @@ pub(super) fn console_serial() -> Result<SerialAddress, AcpiError> {
     match space {
         SPACE_SYSTEM_MEMORY => Ok(SerialAddress::Memory(address)),
         SPACE_SYSTEM_IO => u16::try_from(address).map(SerialAddress::Io).map_err(|_| AcpiError::BadParameter),
-        // PCI configuration space and the like name a device, not registers.
+        // PCI configuration space identifies a device, not a register address.
         _ => Err(AcpiError::NotImplemented),
     }
 }

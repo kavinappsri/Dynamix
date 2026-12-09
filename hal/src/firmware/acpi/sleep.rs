@@ -1,9 +1,6 @@
-//! Sleep states:
+//! ACPI sleep states.
 
-/// An ACPI sleep state.
-///
-/// Only soft-off exists; S3 and friends need the wake path (FACS waking
-/// vector, CPU state save) and get added when something wants them.
+/// Supported ACPI sleep state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum SleepState {

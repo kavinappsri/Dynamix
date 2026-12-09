@@ -1,20 +1,15 @@
 .section .text.vectors
 .global vector_table_el1
 
-/*
- * Frame layout, shared with `ExceptionContext` in exceptions.rs
- * (the Rust side asserts the size):
- *   x0..x29 @ 0..240, x30 @ 240, elr @ 248, spsr @ 256, esr @ 264, far @ 272,
- *   sp (the interrupted stack pointer) @ 280
- */
+/* Frame layout must match `ExceptionContext` in exceptions.rs. */
 .equ FRAME_SIZE, 288
-/* q0..q31 (512 bytes), then fpsr and fpcr (16 bytes) */
+/* q0..q31, then fpsr and fpcr. */
 .equ FP_FRAME_SIZE, 528
 
 .macro SAVE_CONTEXT
     sub sp, sp, #FRAME_SIZE
 
-    /* x0/x1 first: everything below clobbers them as scratch */
+    /* Save x0/x1 before using them as scratch. */
     stp x0, x1, [sp, #16 * 0]
     stp x2, x3, [sp, #16 * 1]
     stp x4, x5, [sp, #16 * 2]
@@ -39,7 +34,7 @@
     mrs x1, far_el1
     stp x0, x1, [sp, #264]
 
-    /* the stack pointer the interrupted code had, for backtraces */
+    /* Save the interrupted stack pointer for backtraces. */
     add x0, sp, #FRAME_SIZE
     str x0, [sp, #280]
 .endm
@@ -69,18 +64,13 @@
     add sp, sp, #FRAME_SIZE
 .endm
 
-/*
- * One 128-byte vector slot is only room for a branch, so every slot just
- * jumps to an out-of-line entry below. (The bodies are far larger than 128
- * bytes: laying them out inline would shift every later slot off its
- * architectural offset.)
- */
+/* Each 128-byte vector slot branches to an out-of-line entry. */
 .macro VECTOR target
     .balign 128
     b \target
 .endm
 
-/* Fatal path: report and halt. Never returns. */
+/* Report a fatal exception and halt. */
 .macro FAULT_ENTRY source, kind
 fault_\source\()_\kind:
     SAVE_CONTEXT
@@ -92,32 +82,28 @@ fault_\source\()_\kind:
     b 1b
 .endm
 
-/*
- * The vector table must be aligned to 2048 bytes (2^11).
- * 4 sources (Current SP0, Current SPx, Lower AArch64, Lower AArch32) x
- * 4 types (Sync, IRQ, FIQ, SError)
- */
+/* 16 vector slots, aligned to 2048 bytes as required by VBAR_EL1. */
 .balign 2048
 vector_table_el1:
-    /* Current EL with SP_EL0 */
+    /* Current EL, SP_EL0. */
     VECTOR fault_0_0
     VECTOR fault_0_1
     VECTOR fault_0_2
     VECTOR fault_0_3
 
-    /* Current EL with SP_ELx: where the kernel runs. IRQs are serviced. */
+    /* Current EL, SP_ELx: kernel vectors. */
     VECTOR fault_1_0
     VECTOR irq_entry_el1
     VECTOR fault_1_2
     VECTOR fault_1_3
 
-    /* Lower EL using AArch64 */
+    /* Lower EL, AArch64. */
     VECTOR fault_2_0
     VECTOR fault_2_1
     VECTOR fault_2_2
     VECTOR fault_2_3
 
-    /* Lower EL using AArch32 */
+    /* Lower EL, AArch32. */
     VECTOR fault_3_0
     VECTOR fault_3_1
     VECTOR fault_3_2
@@ -139,11 +125,7 @@ FAULT_ENTRY 3, 1
 FAULT_ENTRY 3, 2
 FAULT_ENTRY 3, 3
 
-/*
- * IRQ from the kernel. The interrupted code may be using the SIMD
- * registers (the Rust compiler freely does), so they are saved too, since the
- * Rust handler is free to clobber them.
- */
+/* Save SIMD state because the Rust IRQ handler may clobber it. */
 irq_entry_el1:
     SAVE_CONTEXT
     sub sp, sp, #FP_FRAME_SIZE

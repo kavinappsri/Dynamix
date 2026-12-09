@@ -1,16 +1,12 @@
-//! Boot-time exercise of the scheduler. Runs after `sched::start`, with
-//! interrupts and the interrupt timer working.
-
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 
 use hal::runtime::sched::{self, WaitQueue};
 use hal::runtime::{timer, work};
 
-/// Generous: this runs under emulation, where timing is loose.
 const PATIENCE: Duration = Duration::from_millis(1500);
 
-/// Spins (so it stays preemptible) until `done` or the time is up.
+/// spins until `done` or the time is up; preemptible
 fn spin_until(mut done: impl FnMut() -> bool) -> bool {
     let deadline = timer::now_ns() + PATIENCE.as_nanos() as u64;
     while !done() {
@@ -22,8 +18,7 @@ fn spin_until(mut done: impl FnMut() -> bool) -> bool {
     true
 }
 
-/// Like [`spin_until`], but sleeps between looks so it does not compete with
-/// the tasks it is waiting for.
+/// like `spin_until`, but doesn't compete with its task
 fn poll_until(mut done: impl FnMut() -> bool) -> bool {
     let deadline = timer::now_ns() + PATIENCE.as_nanos() as u64;
     while !done() {
@@ -78,8 +73,6 @@ fn yielding_tasks() -> Result<(), &'static str> {
 static STOP_SPINNER: AtomicBool = AtomicBool::new(false);
 static LATE_RAN: AtomicBool = AtomicBool::new(false);
 
-/// Two tasks that never block (this one and a spinner) must not keep a third
-/// from running: only the tick can make that happen.
 fn preemption() -> Result<(), &'static str> {
     let spinner = sched::spawn("test/spinner", || {
         while !STOP_SPINNER.load(Ordering::Relaxed) {
@@ -116,7 +109,6 @@ fn sleeping() -> Result<(), &'static str> {
 
 static WAKE_ORDER: AtomicU64 = AtomicU64::new(0);
 
-/// Tasks sleeping at once wake in the order of their deadlines.
 fn sleepers_wake_in_order() -> Result<(), &'static str> {
     let mut handles = alloc::vec::Vec::new();
     for id in 1..=4u64 {
@@ -183,7 +175,6 @@ static IRQ_QUEUE: WaitQueue = WaitQueue::new();
 static IRQ_FLAG: AtomicBool = AtomicBool::new(false);
 static IRQ_WOKEN: AtomicBool = AtomicBool::new(false);
 
-/// The wake-up comes from a timer callback, i.e. interrupt context.
 fn wake_from_interrupt() -> Result<(), &'static str> {
     let waiter = sched::spawn("test/irq-waiter", || {
         IRQ_QUEUE.wait_until(|| IRQ_FLAG.load(Ordering::Acquire));
@@ -205,8 +196,6 @@ fn wake_from_interrupt() -> Result<(), &'static str> {
 static PING: WaitQueue = WaitQueue::new();
 static TURN: AtomicU32 = AtomicU32::new(0);
 
-/// Two tasks that can only proceed one after the other: a single lost
-/// wake-up stalls it for good.
 fn ping_pong() -> Result<(), &'static str> {
     const ROUNDS: u32 = 400;
     let mut handles = alloc::vec::Vec::new();
@@ -237,15 +226,14 @@ static STRESS_QUEUE: WaitQueue = WaitQueue::new();
 static STRESS_TICKETS: AtomicU32 = AtomicU32::new(0);
 static STRESS_WORK: AtomicU32 = AtomicU32::new(0);
 
-/// Tasks doing a random mix of everything that can block or wake, with the
-/// tick preempting them at arbitrary points.
+/// random mix of everything
 fn stress() -> Result<(), &'static str> {
     const TASKS: u32 = 8;
     const STEPS: u32 = 150;
     let mut handles = alloc::vec::Vec::new();
     for id in 0..TASKS {
         let handle = sched::spawn("test/stress", move || {
-            // xorshift, seeded differently per task
+            // xorshift
             let mut x: u32 = 0x9E37_79B9 ^ (id + 1).wrapping_mul(0x85EB_CA6B);
             for _ in 0..STEPS {
                 x ^= x << 13;
@@ -253,7 +241,7 @@ fn stress() -> Result<(), &'static str> {
                 x ^= x << 5;
                 match x % 6 {
                     0 => {
-                        // Burn some time, preemptibly.
+                        // burn some time preemptibly.
                         let until = timer::now_ns() + 50_000;
                         while timer::now_ns() < until {
                             core::hint::spin_loop();
@@ -264,8 +252,6 @@ fn stress() -> Result<(), &'static str> {
                         sched::sleep(Duration::from_micros(500 + u64::from(x % 1500)));
                     }
                     3 => {
-                        // Waits for a ticket somebody else hands out, but
-                        // not for ever.
                         STRESS_QUEUE.wait_until_timeout(Some(Duration::from_millis(2)), || {
                             let tickets = STRESS_TICKETS.load(Ordering::Acquire);
                             tickets > 0
@@ -300,21 +286,16 @@ fn stress() -> Result<(), &'static str> {
     Ok(())
 }
 
-/// With nothing competing for the CPU there must be no timer interrupts on
-/// the scheduler's account: no periodic tick while idle, and no time-slice
-/// timer for a task that has the CPU to itself.
 fn tickless() -> Result<(), &'static str> {
-    // Let whatever the previous tests left behind finish.
+    // let previous tests left behind finish.
     sched::sleep(Duration::from_millis(20));
-
-    // Idle: only the sleep's own timer may fire. A 10 ms tick would fire ~10 times.
+    
     let fired = timer::stats().fired;
     sched::sleep(Duration::from_millis(100));
     if timer::stats().fired - fired > 3 {
         return Err("timer callbacks kept firing while the CPU was idle");
     }
-
-    // A single running task: nobody to take the CPU, so no slice timer.
+    
     let armed = sched::stats().slice_timers_armed;
     let until = timer::now_ns() + 50_000_000;
     while timer::now_ns() < until {
@@ -323,8 +304,7 @@ fn tickless() -> Result<(), &'static str> {
     if sched::stats().slice_timers_armed != armed {
         return Err("a task alone on the CPU got a time-slice timer");
     }
-
-    // Competition arms one, and it is what takes the CPU away.
+    
     let armed = sched::stats().slice_timers_armed;
     preemption()?;
     if sched::stats().slice_timers_armed == armed {
@@ -341,7 +321,6 @@ fn worker_runs_work() -> Result<(), &'static str> {
 
     work::submit(|| {
         WORK_TASK.store(sched::current_id().map_or(0, |id| id.as_u64()), Ordering::Relaxed);
-        // The worker may block: this is what the old inline queue could not do.
         sched::sleep(Duration::from_millis(5));
         WORK_DONE.fetch_add(1, Ordering::Release);
     })
@@ -355,7 +334,7 @@ fn worker_runs_work() -> Result<(), &'static str> {
         return Err("the item did not run on the worker task");
     }
 
-    // From interrupt context, as GPE handling does.
+    // from interrupt context
     timer::after(Duration::from_millis(10), || {
         let _ = work::submit(|| {
             WORK_DONE.fetch_add(1, Ordering::Release);

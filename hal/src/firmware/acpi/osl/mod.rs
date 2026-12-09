@@ -1,9 +1,8 @@
-//! ACPICA's OS services layer (OSL):
+//! ACPICA OS services layer (OSL).
 //!
-//! PCI configuration access is the legacy 0xCF8/0xCFC mechanism for segment 0
-//! only, kept private here; extended config space (ECAM) is not supported yet.
+//! PCI configuration uses mechanism #1 for segment 0; ECAM is unsupported.
 
-// OSL functions are PascalCase, defined by ACPICA
+// ACPICA defines these PascalCase symbols.
 #![allow(non_snake_case)]
 
 use alloc::alloc::{alloc, alloc_zeroed, dealloc};
@@ -24,8 +23,6 @@ use crate::util::sync::IrqSpinLock;
 use crate::runtime::sched::{self, WaitQueue};
 use crate::runtime::{timer, work};
 use super::io::{self, PciError, PciLocation, Width};
-
-// -------------------------------- ACPICA types --------------------------------
 
 /// `ACPI_STATUS`
 pub type AcpiStatus = u32;
@@ -69,15 +66,12 @@ pub struct AcpiSignalFatalInfo {
 /// `ACPI_INTERRUPT_HANDLED`
 const ACPI_INTERRUPT_HANDLED: u32 = 1;
 
-/// How long a semaphore wait with no timeout may last before it is declared a
-/// deadlock. With no other thread to signal, such a wait cannot end by itself.
+/// Deadlock timeout for an unbounded semaphore wait.
 pub const FOREVER_PANIC_NS: u64 = 10_000_000_000;
-
-// -------------------------------- Setup --------------------------------
 
 static RSDP: AtomicU64 = AtomicU64::new(0);
 
-/// Tells the OSL where the RSDP is. Call once, before ACPICA starts.
+/// Sets the RSDP address before ACPICA starts.
 pub fn init(rsdp_physical_address: u64) {
     RSDP.store(rsdp_physical_address, Ordering::Relaxed);
 }
@@ -97,10 +91,10 @@ pub extern "C" fn AcpiOsGetRootPointer() -> u64 {
     RSDP.load(Ordering::Relaxed)
 }
 
-/// No predefined-name overrides.
+/// Provides no predefined-name override.
 ///
 /// # Safety
-/// In function definition
+/// If non-null, `new_val` must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsPredefinedOverride(_init_val: *const c_void, new_val: *mut *mut u8) -> AcpiStatus {
     if !new_val.is_null() {
@@ -110,10 +104,10 @@ pub unsafe extern "C" fn AcpiOsPredefinedOverride(_init_val: *const c_void, new_
     AE_OK
 }
 
-/// No table overrides.
+/// Provides no table override.
 ///
 /// # Safety
-/// In function definition
+/// If non-null, `new_table` must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsTableOverride(_existing: *mut c_void, new_table: *mut *mut c_void) -> AcpiStatus {
     if !new_table.is_null() {
@@ -123,10 +117,10 @@ pub unsafe extern "C" fn AcpiOsTableOverride(_existing: *mut c_void, new_table: 
     AE_OK
 }
 
-/// No physical table overrides (a zero address means "keep the original").
+/// Provides no physical table override; zero keeps the original table.
 ///
 /// # Safety
-/// ACPICA passes valid out-pointers.
+/// Non-null output pointers must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsPhysicalTableOverride(
     _existing: *mut c_void,
@@ -144,9 +138,7 @@ pub unsafe extern "C" fn AcpiOsPhysicalTableOverride(
     AE_OK
 }
 
-// -------------------------------- Memory --------------------------------
-
-/// `AcpiOsFree` is not told the size, so each block carries it in front.
+/// Header size stored before each allocation for `AcpiOsFree`.
 const ALLOC_HEADER: usize = 16;
 const ALLOC_ALIGN: usize = 16;
 
@@ -171,16 +163,12 @@ unsafe fn allocate(size: u64, zeroed: bool) -> *mut c_void {
         base.add(ALLOC_HEADER) as *mut c_void
     }
 }
-/// # Safety
-/// In function definition
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsAllocate(size: u64) -> *mut c_void {
     // SAFETY: forwarded contract.
     unsafe { allocate(size, false) }
 }
 
-/// # Safety
-/// In function definition
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsAllocateZeroed(size: u64) -> *mut c_void {
     // SAFETY: forwarded contract.
@@ -188,7 +176,7 @@ pub unsafe extern "C" fn AcpiOsAllocateZeroed(size: u64) -> *mut c_void {
 }
 
 /// # Safety
-/// In function definition
+/// `memory` must be null or a live pointer returned by `AcpiOsAllocate`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsFree(memory: *mut c_void) {
     if memory.is_null() {
@@ -202,7 +190,7 @@ pub unsafe extern "C" fn AcpiOsFree(memory: *mut c_void) {
     }
 }
 
-/// Makes `[addr, addr + len)` reachable through the identity map.
+/// Identity-maps `[addr, addr + len)`.
 fn ensure_mapped(addr: u64, len: u64) -> bool {
     const PAGE: u64 = 4096;
     let Some(end) = addr.checked_add(len.max(1)).and_then(|end| end.checked_add(PAGE - 1)) else {
@@ -214,7 +202,7 @@ fn ensure_mapped(addr: u64, len: u64) -> bool {
     let range = |from: u64, to: u64| PhysRange::new(PhysAddr::new(from as usize), (to - from) as usize);
     match mmu::map_device(range(start, end)) {
         Ok(()) => true,
-        // Part of it is ordinary memory already; find the pages that are not mapped.
+        // Map only pages not already mapped as ordinary memory.
         Err(MmuError::TypeConflict) => {
             let mut page = start;
             while page < end {
@@ -238,18 +226,18 @@ pub extern "C" fn AcpiOsMapMemory(where_: u64, length: u64) -> *mut c_void {
     where_ as usize as *mut c_void
 }
 
-/// Mappings are permanent and identity-mapped; there is nothing to undo.
+/// Mappings are permanent identity mappings.
 #[unsafe(no_mangle)]
 pub extern "C" fn AcpiOsUnmapMemory(_logical_address: *mut c_void, _size: u64) {}
 
 /// # Safety
-/// In function definition
+/// `physical_address` must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsGetPhysicalAddress(logical_address: *mut c_void, physical_address: *mut u64) -> AcpiStatus {
     if logical_address.is_null() || physical_address.is_null() {
         return AE_BAD_PARAMETER;
     }
-    // SAFETY: checked non-null; ACPICA passes a valid out-pointer.
+    // SAFETY: checked non-null; ACPICA supplies a valid out-pointer.
     unsafe { physical_address.write(mmu::va_to_pa(logical_address as usize) as u64) };
     AE_OK
 }
@@ -262,7 +250,7 @@ fn read_physical(addr: u64, width: u32) -> Result<u64, AcpiStatus> {
     if !ensure_mapped(addr, bytes) {
         return Err(AE_BAD_ADDRESS);
     }
-    // SAFETY: just mapped; ACPICA only asks for addresses its tables describe.
+    // SAFETY: mapped above; ACPICA supplies the hardware address.
     let mmio = unsafe { Mmio::new(addr as usize) };
     Ok(if addr.is_multiple_of(bytes) {
         match width {
@@ -272,7 +260,7 @@ fn read_physical(addr: u64, width: u32) -> Result<u64, AcpiStatus> {
             _ => mmio.read64(0),
         }
     } else {
-        // A misaligned wide access cannot be one volatile load; do it bytewise.
+        // Use byte accesses for misaligned widths.
         (0..bytes as usize).fold(0u64, |acc, i| acc | (u64::from(mmio.read8(i)) << (8 * i)))
     })
 }
@@ -285,7 +273,7 @@ fn write_physical(addr: u64, value: u64, width: u32) -> Result<(), AcpiStatus> {
     if !ensure_mapped(addr, bytes) {
         return Err(AE_BAD_ADDRESS);
     }
-    // SAFETY: see `read_physical`.
+    // SAFETY: same mapped range contract as `read_physical`.
     let mmio = unsafe { Mmio::new(addr as usize) };
     if addr.is_multiple_of(bytes) {
         match width {
@@ -303,7 +291,7 @@ fn write_physical(addr: u64, value: u64, width: u32) -> Result<(), AcpiStatus> {
 }
 
 /// # Safety
-/// see function definition
+/// `address` must be safe to access at `width`; non-null `value` must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsReadMemory(address: u64, value: *mut u64, width: u32) -> AcpiStatus {
     if value.is_null() {
@@ -327,9 +315,8 @@ pub extern "C" fn AcpiOsWriteMemory(address: u64, value: u64, width: u32) -> Acp
     }
 }
 
-// -------------------------------- Port I/O --------------------------------
 /// # Safety
-/// `value` must be valid for a write.
+/// `value` must be writable; `address` must identify a safe port to read.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsReadPort(address: u64, value: *mut u32, width: u32) -> AcpiStatus {
     if value.is_null() {
@@ -339,7 +326,7 @@ pub unsafe extern "C" fn AcpiOsReadPort(address: u64, value: *mut u32, width: u3
         return AE_BAD_ADDRESS;
     }
     let Some(width) = Width::from_bits(width) else { return AE_BAD_PARAMETER };
-    // SAFETY: ACPICA only asks for ports its tables and AML describe.
+    // SAFETY: ACPICA requests ports described by its tables and AML.
     match unsafe { io::port_read(address as u16, width) } {
         Ok(read) => {
             // SAFETY: checked non-null.
@@ -363,8 +350,6 @@ pub extern "C" fn AcpiOsWritePort(address: u64, value: u32, width: u32) -> AcpiS
     }
 }
 
-// -------------------------------- PCI configuration --------------------------------
-
 fn pci_status(error: PciError) -> AcpiStatus {
     match error {
         PciError::Unsupported => AE_NOT_IMPLEMENTED,
@@ -377,8 +362,7 @@ fn location(id: &AcpiPciId) -> PciLocation {
 }
 
 /// # Safety
-///
-/// checked non-null; ACPICA passes valid pointers.
+/// `pci_id` must be readable and `value` writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsReadPciConfiguration(
     pci_id: *const AcpiPciId,
@@ -389,7 +373,7 @@ pub unsafe extern "C" fn AcpiOsReadPciConfiguration(
     if pci_id.is_null() || value.is_null() {
         return AE_BAD_PARAMETER;
     }
-    // SAFETY: checked non-null; ACPICA passes valid pointers.
+    // SAFETY: both pointers are non-null and ACPICA supplies valid objects.
     let location = location(&unsafe { *pci_id });
     let dword = |reg| io::pci_read_dword(&location, reg);
     let shift = (reg & 3) * 8;
@@ -410,14 +394,13 @@ pub unsafe extern "C" fn AcpiOsReadPciConfiguration(
 }
 
 /// # Safety
-///
-/// checked non-null; ACPICA passes a valid pointer.
+/// `pci_id` must be readable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsWritePciConfiguration(pci_id: *const AcpiPciId, reg: u32, value: u64, width: u32) -> AcpiStatus {
     if pci_id.is_null() {
         return AE_BAD_PARAMETER;
     }
-    // SAFETY: checked non-null; ACPICA passes a valid pointer.
+    // SAFETY: pointer is non-null and ACPICA supplies a valid object.
     let location = location(&unsafe { *pci_id });
     let shift = (reg & 3) * 8;
     let result = match width {
@@ -438,28 +421,18 @@ pub unsafe extern "C" fn AcpiOsWritePciConfiguration(pci_id: *const AcpiPciId, r
     }
 }
 
-// -------------------------------- Locks --------------------------------
-
-/// An `ACPI_SPINLOCK`: masks interrupts while held.
+/// ACPICA spinlock; interrupts stay masked while held.
 ///
-/// ACPICA's `AcpiOsAcquireLock` returns the previous interrupt state as
-/// `flags`. The state is kept in the lock instead and `flags` returned as 0;
-/// the result is the same as long as locks are released in the order they
-/// were taken, which ACPICA does.
-///
-/// Masked interrupts also keep the scheduler from switching away from the
-/// holder, so a lock held by another *task* on this CPU cannot be observed:
-/// finding it taken by this CPU means this very context took it already (a
-/// bug that would deadlock). Another CPU holding it is normal; wait.
+/// The lock stores the saved interrupt state; ACPICA's flags value is unused.
+/// Masking interrupts prevents task switches, so a same-CPU owner is recursive.
 struct OslLock {
-    /// The CPU holding the lock, plus one; 0 when free.
+    /// Owning CPU plus one; zero means free.
     owner: AtomicU32,
     saved: UnsafeCell<Option<IrqState>>,
 }
 
 /// # Safety
-///
-/// checked non-null
+/// If non-null, `out_handle` must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsCreateLock(out_handle: *mut *mut c_void) -> AcpiStatus {
     if out_handle.is_null() {
@@ -473,7 +446,7 @@ pub unsafe extern "C" fn AcpiOsCreateLock(out_handle: *mut *mut c_void) -> AcpiS
 
 /// # Safety
 ///
-/// `handle` came from `AcpiOsCreateLock`.
+/// `handle` must be a live handle returned by `AcpiOsCreateLock`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsDeleteLock(handle: *mut c_void) {
     if !handle.is_null() {
@@ -484,13 +457,13 @@ pub unsafe extern "C" fn AcpiOsDeleteLock(handle: *mut c_void) {
 
 /// # Safety
 ///
-/// `handle` came from `AcpiOsCreateLock`.
+/// `handle` must be a live handle returned by `AcpiOsCreateLock`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsAcquireLock(handle: *mut c_void) -> u64 {
     // SAFETY: `handle` came from `AcpiOsCreateLock`.
     let lock = unsafe { &*(handle as *const OslLock) };
     let state = cpu::irq_save();
-    // Interrupts are masked, so this CPU number cannot change under us.
+    // Interrupts are masked, so this CPU cannot change here.
     let me = sched::cpu_id() as u32 + 1;
     loop {
         match lock.owner.compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed) {
@@ -505,8 +478,7 @@ pub unsafe extern "C" fn AcpiOsAcquireLock(handle: *mut c_void) -> u64 {
 }
 
 /// # Safety
-///
-/// See function definition
+/// `handle` must be a live handle returned by `AcpiOsCreateLock`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsReleaseLock(handle: *mut c_void, _flags: u64) {
     // SAFETY: `handle` came from `AcpiOsCreateLock`.
@@ -519,19 +491,16 @@ pub unsafe extern "C" fn AcpiOsReleaseLock(handle: *mut c_void, _flags: u64) {
     }
 }
 
-// -------------------------------- Semaphores --------------------------------
-
-/// An `ACPI_SEMAPHORE`. ACPICA's mutexes are semaphores too.
+/// ACPICA semaphore, also used for mutexes.
 struct OslSemaphore {
     units: AtomicU32,
     max: u32,
-    /// Tasks waiting for units; woken by every signal.
+    /// Tasks waiting for units.
     waiters: WaitQueue,
 }
 
 /// # Safety
-///
-/// See function definition
+/// If non-null, `out_handle` must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsCreateSemaphore(max_units: u32, initial_units: u32, out_handle: *mut *mut c_void) -> AcpiStatus {
     if out_handle.is_null() || initial_units > max_units {
@@ -544,8 +513,7 @@ pub unsafe extern "C" fn AcpiOsCreateSemaphore(max_units: u32, initial_units: u3
 }
 
 /// # Safety
-///
-/// See function definition
+/// `handle` must be a live handle returned by `AcpiOsCreateSemaphore`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsDeleteSemaphore(handle: *mut c_void) -> AcpiStatus {
     if handle.is_null() {
@@ -557,8 +525,7 @@ pub unsafe extern "C" fn AcpiOsDeleteSemaphore(handle: *mut c_void) -> AcpiStatu
 }
 
 /// # Safety
-///
-/// See function definition
+/// `handle` must be a live handle returned by `AcpiOsCreateSemaphore`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsWaitSemaphore(handle: *mut c_void, units: u32, timeout_ms: u16) -> AcpiStatus {
     if handle.is_null() || units == 0 {
@@ -586,16 +553,13 @@ pub unsafe extern "C" fn AcpiOsWaitSemaphore(handle: *mut c_void, units: u32, ti
 
     let forever = timeout_ms == ACPI_WAIT_FOREVER;
 
-    // A task sleeps until a signal, or the timeout. This is what lets one
-    // task wait for another to release an ACPICA mutex.
+    // Sleep until signaled or timed out when scheduling is allowed.
     if sched::can_block() {
         let timeout = (!forever).then(|| Duration::from_millis(u64::from(timeout_ms)));
         return if semaphore.waiters.wait_until_timeout(timeout, try_take) { AE_OK } else { AE_TIME };
     }
 
-    // Nobody can sleep here: before the scheduler runs, or in an interrupt
-    // handler, or with interrupts masked. Poll, which only ends if an
-    // interrupt (or another CPU) signals in the meantime.
+    // Poll when sleeping is not allowed.
     let limit_ns = if forever { FOREVER_PANIC_NS } else { u64::from(timeout_ms) * 1_000_000 };
     let start = timer::now_ns();
     loop {
@@ -613,8 +577,7 @@ pub unsafe extern "C" fn AcpiOsWaitSemaphore(handle: *mut c_void, units: u32, ti
 }
 
 /// # Safety
-///
-/// See function definition
+/// `handle` must be a live handle returned by `AcpiOsCreateSemaphore`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsSignalSemaphore(handle: *mut c_void, units: u32) -> AcpiStatus {
     if handle.is_null() {
@@ -630,8 +593,7 @@ pub unsafe extern "C" fn AcpiOsSignalSemaphore(handle: *mut c_void, units: u32) 
         };
         match semaphore.units.compare_exchange_weak(available, total, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => {
-                // All of them, not one: a waiter may want several units, and
-                // one that wants more than is free just goes back to sleep.
+                // Wake all waiters; each rechecks whether enough units are available.
                 semaphore.waiters.notify_all();
                 return AE_OK;
             }
@@ -640,26 +602,18 @@ pub unsafe extern "C" fn AcpiOsSignalSemaphore(handle: *mut c_void, units: u32) 
     }
 }
 
-// -------------------------------- Threads and deferred work --------------------------------
-
-/// The running task's id. ACPICA needs a nonzero id that is stable for a
-/// thread and differs between threads (it keys mutex ownership and deadlock
-/// checks on it). The boot context is task 1, so the answer does not change
-/// when the scheduler comes up. In an interrupt handler this is the task that
-/// was interrupted, as it is on other kernels.
+/// Returns the current task's stable, nonzero ID.
 #[unsafe(no_mangle)]
 pub extern "C" fn AcpiOsGetThreadId() -> u64 {
     sched::current_id().map_or(1, sched::TaskId::as_u64)
 }
 
-/// Queues `function` to run on the work queue's worker task. Callable from
-/// interrupt handlers; ACPICA does exactly that for GPEs.
+/// Queues `function` on the worker task. May be called from interrupt handlers.
 #[unsafe(no_mangle)]
 pub extern "C" fn AcpiOsExecute(_kind: u32, function: Option<OsdExecCallback>, context: *mut c_void) -> AcpiStatus {
     let Some(function) = function else { return AE_BAD_PARAMETER };
 
-    // A raw pointer is not `Send`; ACPICA owns what it points to and expects
-    // the callback to get it back on whichever thread runs it.
+    // Preserve the context pointer across the worker task handoff.
     let context = context as usize;
     let job = move || {
         // SAFETY: ACPICA's callback, with the context ACPICA gave us.
@@ -671,18 +625,13 @@ pub extern "C" fn AcpiOsExecute(_kind: u32, function: Option<OsdExecCallback>, c
     }
 }
 
-/// Waits until the work queue has nothing queued or running.
+/// Waits for the work queue to become idle.
 #[unsafe(no_mangle)]
 pub extern "C" fn AcpiOsWaitEventsComplete() {
     work::wait_idle();
 }
 
-// -------------------------------- Time --------------------------------
-
-/// Sleeps. ACPICA lets go of its AML interpreter around this call, so other
-/// tasks (the work queue's worker, say) can run AML meanwhile; the CPU runs
-/// them or idles instead of spinning. Where the caller cannot sleep (before
-/// the scheduler runs, with interrupts masked) it waits without scheduling.
+/// Sleeps, allowing other tasks to run when scheduling is available.
 #[unsafe(no_mangle)]
 pub extern "C" fn AcpiOsSleep(milliseconds: u64) {
     timer::sleep(Duration::from_millis(milliseconds));
@@ -693,20 +642,18 @@ pub extern "C" fn AcpiOsStall(microseconds: u32) {
     timer::delay_us(u64::from(microseconds));
 }
 
-/// Monotonic time in 100 ns units.
+/// Monotonic time in 100-nanosecond units.
 #[unsafe(no_mangle)]
 pub extern "C" fn AcpiOsGetTimer() -> u64 {
     timer::now_ns() / 100
 }
 
-// -------------------------------- Interrupts --------------------------------
-
 const MAX_INTERRUPT_HANDLERS: usize = 4;
 
-/// An interrupt handler ACPICA installed.
+/// ACPICA interrupt handler registration.
 struct Installed {
     number: u32,
-    /// ACPICA's handler, to match against in `AcpiOsRemoveInterruptHandler`.
+    /// Handler used to match removal requests.
     handler: OsdHandler,
     handle: IrqHandle,
 }
@@ -714,10 +661,7 @@ struct Installed {
 static INSTALLED: IrqSpinLock<[Option<Installed>; MAX_INTERRUPT_HANDLERS]> =
     IrqSpinLock::new([const { None }; MAX_INTERRUPT_HANDLERS]);
 
-/// How the line behind an ACPICA interrupt number (a GSI) is wired.
-///
-/// ISA lines honor the MADT's overrides; everything else is a PCI-style
-/// level-triggered, active-low line.
+/// Returns the interrupt configuration for an ACPICA GSI.
 fn interrupt_config(number: u32) -> Option<IrqConfig> {
     if number < 16 {
         interrupts::isa_irq(number as u8)
@@ -726,7 +670,7 @@ fn interrupt_config(number: u32) -> Option<IrqConfig> {
     }
 }
 
-/// Installs ACPICA's SCI handler (the only interrupt ACPICA asks for).
+/// Installs an ACPICA interrupt handler.
 #[unsafe(no_mangle)]
 pub extern "C" fn AcpiOsInstallInterruptHandler(number: u32, handler: Option<OsdHandler>, context: *mut c_void) -> AcpiStatus {
     let Some(handler) = handler else { return AE_BAD_PARAMETER };
@@ -772,22 +716,17 @@ pub extern "C" fn AcpiOsRemoveInterruptHandler(number: u32, handler: Option<OsdH
         installed[slot].take()
     };
 
-    // The lock is released first: unregistering waits for a dispatch that is
-    // still running, and that dispatch must not be stuck behind our lock.
+    // Release the lock before unregistering, which waits for active dispatches.
     if let Some(entry) = entry {
         let _ = interrupts::unregister(entry.handle);
     }
     AE_OK
 }
 
-// -------------------------------- Output and signals --------------------------------
-
-/// Hands ACPICA's formatted output to the kernel log, as source `acpi`. The
-/// target for `AcpiOsPrintf`; see the module docs.
+/// Writes ACPICA's formatted output to the kernel log.
 ///
 /// # Safety
-///
-/// See function definition
+/// If non-null, `buffer` must point to `length` readable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dynamix_acpica_log_write(buffer: *const u8, length: usize) {
     if buffer.is_null() {
@@ -798,12 +737,11 @@ pub unsafe extern "C" fn dynamix_acpica_log_write(buffer: *const u8, length: usi
     klog::write_fragment(Source::Acpi, Level::Info, bytes);
 }
 
-/// Fatal AML opcodes and breakpoints are logged and otherwise ignored, as
-/// real firmware is known to trigger them harmlessly.
+/// Logs fatal AML opcodes and breakpoints.
 ///
 /// # Safety
-///
-/// See function definition
+/// For `ACPI_SIGNAL_FATAL`, non-null `info` must point to a valid
+/// [`AcpiSignalFatalInfo`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsSignal(function: u32, info: *mut c_void) -> AcpiStatus {
     match function {

@@ -1,14 +1,9 @@
-//! Choosing which serial port is the console.
-//!
-//! Firmware knows which port it used for its own console, and that is the
-//! one a person has a cable on. A device tree says so in `/chosen/stdout-path`,
-//! ACPI in the SPCR table. Without either, the first port that bound is used.
+//! Selects the firmware's console serial port, or the first bound port.
 
 use crate::device::class::serial;
 use crate::firmware::boot_info::HardwareDescription;
 
-/// Makes the serial port firmware names the console, if it names one and that
-/// port bound.
+/// Selects the firmware-named serial port if it bound.
 pub(super) fn select(hardware: &HardwareDescription<'static>) {
     let chosen = match hardware {
         HardwareDescription::Fdt(dtb) => dtb.stdout_node().and_then(|node| {
@@ -28,7 +23,7 @@ mod acpi {
     use crate::device::{Device, Resource};
     use crate::util::registry::Entry;
 
-    /// The serial port at the address the SPCR gives.
+    /// Finds the serial port at the SPCR address.
     pub(super) fn choice(root: &AcpiRoot) -> Option<&'static Entry<dyn Serial>> {
         let address = root.acpi()?.console_serial().ok()?;
         serial::iter().find(|entry| uses_address(entry.device, address))

@@ -15,15 +15,14 @@ unsafe extern "C" {
 
 #[repr(C)]
 #[derive(Debug)]
-/// Register state captured by the assembly exception vector before Rust runs.
-///
-/// Layout is 80 bytes (8-byte aligned) matching `vectors.s`.
+/// Register state captured by the assembly exception vector.
+/// Layout matches the 80-byte frame in `vectors.s`.
 pub struct ExceptionContext {
     /// General-purpose registers `r0` through `r12`.
     pub gpr: [u32; 13],
-    /// Stack Pointer (`sp`) of the interrupted mode.
+    /// Stack pointer of the interrupted mode.
     pub sp: u32,
-    /// Link Register (`lr`) of the interrupted mode.
+    /// Link register of the interrupted mode.
     pub lr: u32,
     /// Address of the instruction that faulted.
     pub pc: u32,
@@ -38,10 +37,9 @@ pub struct ExceptionContext {
 
 const _: () = assert!(core::mem::size_of::<ExceptionContext>() == 80, "must match the frame in vectors.s");
 
-/// Installs the fault stacks and the vector table address into CP15 `VBAR`.
+/// Installs the fault stacks and exception vector table.
 pub fn init() {
-    // SAFETY: called once, in SVC mode with interrupts masked, as the
-    // routine requires.
+    // SAFETY: called once in SVC mode with interrupts masked, as required.
     unsafe { armv7_init_fault_stacks() };
 
     unsafe {
@@ -54,8 +52,7 @@ pub fn init() {
     }
 }
 
-/// Called by the IRQ vector once the interrupted context is saved. Lets the
-/// interrupt service ask the GIC what fired and run its handlers.
+/// Called by the IRQ vector after saving the interrupted context.
 #[unsafe(no_mangle)]
 extern "C" fn armv7_irq_entry() {
     crate::runtime::interrupts::handle_interrupt(None);
@@ -122,7 +119,7 @@ fn fault_status_name(fsr: u32) -> &'static str {
     }
 }
 
-/// The register dump, laid out like the other architectures' (three per row).
+/// Register dump, with three values per row.
 struct Registers<'a>(&'a ExceptionContext);
 
 impl fmt::Display for Registers<'_> {
@@ -140,10 +137,7 @@ impl fmt::Display for Registers<'_> {
 }
 
 #[unsafe(no_mangle)]
-/// Handles an exception forwarded by the assembly vector table.
-///
-/// The exception is reported through [`crate::runtime::fault`], which halts
-/// permanently.
+/// Reports an exception from the assembly vector table.
 pub extern "C" fn rust_exception_handler(ctx: &ExceptionContext, vector_id: usize) -> ! {
     let far_valid = matches!(vector_id, VECTOR_PREFETCH_ABORT | VECTOR_DATA_ABORT);
 

@@ -1,11 +1,5 @@
-//! The ARM generic timer's physical comparator, the event timer on aarch64
-//! and armv7.
-//!
-//! The free-running counter that `now_ns` reads is architecture code; this
-//! driver is the part that raises an interrupt at a deadline. Its interrupt is
-//! the second entry of the node's `interrupts` (the non-secure physical
-//! timer), which only the interrupt controller can decode, so the controller
-//! has to be bound first.
+//! ARM generic timer event driver. Uses the non-secure physical timer
+//! interrupt, which requires the interrupt controller to bind first.
 
 use crate::arch::timer as arch;
 use crate::driver;
@@ -44,9 +38,8 @@ impl EventTimer for GenericTimer {
 fn probe(dev: &'static Device) -> Result<(), ProbeError> {
     let irq = match dev.irq(NON_SECURE_PHYSICAL) {
         Ok(spec) => spec.irq,
-        // The controller is not up yet.
         Err(ProbeError::Defer) => return Err(ProbeError::Defer),
-        // A tree that does not say gets the architecture's fixed PPI.
+        // Use the architectural PPI if the device tree omits the IRQ.
         Err(_) => FALLBACK_TIMER_IRQ,
     };
     event_timer::register(dev, GenericTimer { irq });

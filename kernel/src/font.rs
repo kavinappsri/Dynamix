@@ -1,12 +1,10 @@
-//! A 8x8 bitmap font covering ASCII (U+0000 to U+007F).
+//! A 8x8 bitmap font covering ASCII
 //!
-//! The glyph data is the public-domain `font8x8_basic` table by Daniel Hepper,
-//! itself derived from Marcel Sondaar's and IBM's public-domain VGA fonts
-//! (https://github.com/dhepper/font8x8).
+//! Source for the glyphs is from `font8x8_basic` by Daniel Hepper.
 
-/// Width of a glyph in pixels.
+/// Width of a glyph
 pub const GLYPH_WIDTH: usize = 8;
-/// Height of a glyph in pixels.
+/// Height of a glyph
 pub const GLYPH_HEIGHT: usize = 8;
 
 /// Returns the glyph for `byte` as eight rows, top to bottom

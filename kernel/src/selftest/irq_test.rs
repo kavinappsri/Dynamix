@@ -1,5 +1,3 @@
-//! Boot-time exercise of the interrupt service.
-
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use hal::arch::cpu;
@@ -13,7 +11,6 @@ static B_CALLS: AtomicU32 = AtomicU32::new(0);
 static BAD_TAG: AtomicU32 = AtomicU32::new(0);
 static DROPPED: AtomicU32 = AtomicU32::new(0);
 
-/// Counts when the handler that owns it is dropped.
 struct DropCounter;
 
 impl Drop for DropCounter {
@@ -30,8 +27,7 @@ fn handler_a(_irq: Irq, tag: usize) -> IrqStatus {
     IrqStatus::Handled
 }
 
-/// Shares the line and declines the interrupt, as a handler for a different
-/// device on the same line would.
+/// shares same line as `handler a`, declines interrupt
 fn handler_b(_irq: Irq, tag: usize) -> IrqStatus {
     if tag != TAG_B {
         BAD_TAG.fetch_add(1, Ordering::Relaxed);
@@ -44,7 +40,6 @@ fn fail(_: IrqError) -> &'static str {
     "interrupt service call failed"
 }
 
-/// Raises the software interrupt and waits (bounded) for `counter` to reach `expected`.
 fn raise_and_wait(irq: Irq, counter: &AtomicU32, expected: u32) -> Result<(), &'static str> {
     interrupts::raise_self(irq).map_err(fail)?;
     for _ in 0..50_000_000u32 {
@@ -63,9 +58,7 @@ pub fn run() -> Result<(), &'static str> {
     DROPPED.store(0, Ordering::Relaxed);
 
     let irq = interrupts::software_irq(0).ok_or("controller has no software interrupts")?;
-
-    // `a` owns a value that counts its own drop: unregistering must drop the
-    // handler. `b` captures a tag, which must arrive intact.
+    
     let counter = DropCounter;
     let a = interrupts::register(irq, move |irq| {
         let _owned = &counter;
@@ -80,7 +73,7 @@ pub fn run() -> Result<(), &'static str> {
 
     let result = (|| {
         raise_and_wait(irq, &A_CALLS, 1)?;
-        // A second one proves end-of-interrupt was signalled correctly.
+        // second one proves end-of-interrupt was signaled correctly.
         raise_and_wait(irq, &A_CALLS, 2)?;
         if B_CALLS.load(Ordering::Relaxed) != A_CALLS.load(Ordering::Relaxed) {
             return Err("shared line did not call every handler");
@@ -93,9 +86,8 @@ pub fn run() -> Result<(), &'static str> {
         }
         Ok(())
     })();
-
-    // Unregister both, then check the line is really cut off. A further
-    // software interrupt now reaches nobody (it is counted as unhandled).
+    
+    // check unhandled
     interrupts::unregister(a).map_err(fail)?;
     interrupts::unregister(b).map_err(fail)?;
     let unhandled_before = interrupts::unhandled_count();

@@ -1,9 +1,4 @@
-//! The interrupt service
-//!
-//! Handlers run with interrupts masked on their core, so they have to be
-//! short and non-blocking. Allocating is possible (the heap masks interrupts
-//! too) but not a good idea. A handler may run on any core at the same time as
-//! itself, hence `Sync`: state it changes belongs in atomics or a lock.
+//! Interrupt service.
 
 use alloc::boxed::Box;
 use core::sync::atomic::{AtomicPtr, AtomicU16, AtomicU32, Ordering};
@@ -18,17 +13,16 @@ use crate::device::Device;
 use crate::runtime::sched;
 use crate::util::sync::{IrqSpinLock, StaticCell};
 
-/// The controller selected by [`init`]. Fixed from then on, even if more
-/// controllers are bound later.
+/// Controller selected by [`init`].
 static ACTIVE_CONTROLLER: StaticCell<&'static dyn InterruptController> = StaticCell::uninit();
 
 fn active_controller() -> Option<&'static dyn InterruptController> {
     ACTIVE_CONTROLLER.get().copied()
 }
 
-/// Highest interrupt number the handler table can hold, plus one.
+/// Number of interrupt lines the handler table can hold.
 pub const MAX_IRQS: usize = 1024;
-/// Handlers that can be registered at once, across all lines.
+/// Maximum number of handlers that can be registered across all lines.
 pub const MAX_HANDLERS: usize = 64;
 
 const NO_SLOT: u16 = u16::MAX;
@@ -36,7 +30,7 @@ const NO_SLOT: u16 = u16::MAX;
 /// A handler's verdict on an interrupt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IrqStatus {
-    /// The device behind this handler raised the interrupt, and it was serviced.
+    /// The handler's device raised the interrupt, and the handler serviced it.
     Handled,
     /// Not this handler's device (only meaningful on a shared line).
     NotMine,
@@ -45,7 +39,7 @@ pub enum IrqStatus {
 /// An interrupt handler, as the table keeps it.
 type Handler = Box<dyn Fn(Irq) -> IrqStatus + Send + Sync + 'static>;
 
-/// A registered handler; pass to [`unregister`] to remove it.
+/// Handle for a registered interrupt handler.
 #[derive(Debug)]
 pub struct IrqHandle {
     irq: Irq,
@@ -53,8 +47,7 @@ pub struct IrqHandle {
 }
 
 struct Slot {
-    /// A leaked `Box<Handler>` (boxed again, so the pointer is thin), or null
-    /// for a free slot.
+    /// Leaked handler pointer, or null if free.
     handler: AtomicPtr<Handler>,
     next: AtomicU16,
 }
@@ -73,23 +66,15 @@ static LINES: [Line; MAX_IRQS] = [const {
     Line { head: AtomicU16::new(NO_SLOT), in_flight: AtomicU32::new(0) }
 }; MAX_IRQS];
 
-/// Which of [`SLOTS`] are taken. Only touched under the lock.
 static USED_SLOTS: IrqSpinLock<u64> = IrqSpinLock::new(0);
 
-/// Interrupts that arrived on a line nobody had registered a handler for.
 static UNHANDLED: AtomicU32 = AtomicU32::new(0);
-/// Times the controller reported nothing pending when an interrupt arrived.
 static SPURIOUS: AtomicU32 = AtomicU32::new(0);
 
 const _: () = assert!(MAX_HANDLERS <= 64, "USED_SLOTS is a u64 bitmap");
 const _: () = assert!(MAX_HANDLERS < NO_SLOT as usize);
 
-// -------------------------------- Bring Up --------------------------------
-
-/// Picks the interrupt controller to use and initializes it on this CPU.
-///
-/// The controller's driver was probed with the rest of the devices
-/// ([`crate::device::init`]), so run this after that.
+/// Selects and initializes the primary interrupt controller.
 pub fn init() -> Result<(), IrqError> {
     if active_controller().is_some() {
         return Err(IrqError::AlreadyInitialized);
@@ -104,7 +89,7 @@ pub fn init_this_cpu() -> Result<(), IrqError> {
     controller()?.init_this_cpu()
 }
 
-/// Whether [`init`] has found a controller.
+/// Whether an interrupt controller is active.
 pub fn is_ready() -> bool {
     active_controller().is_some()
 }
@@ -118,7 +103,7 @@ fn check_range(irq: Irq) -> Result<(), IrqError> {
         return Err(IrqError::OutOfRange);
     }
 
-    #[allow(clippy::collapsible_if)] //false positive
+    #[allow(clippy::collapsible_if)] // false positive
     if let Some(controller) = active_controller() {
         if irq.0 >= controller.irq_count() {
             return Err(IrqError::OutOfRange);
@@ -127,21 +112,16 @@ fn check_range(irq: Irq) -> Result<(), IrqError> {
     Ok(())
 }
 
-// -------------------------------- Registration --------------------------------
-
-/// Adds `handler` to `irq`. The line stays masked until [`enable`] is called.
-///
-/// The handler is dropped when it is [`unregister`]ed.
+/// Registers `handler` on `irq`. The line stays masked until [`enable`].
 pub fn register(irq: Irq, handler: impl Fn(Irq) -> IrqStatus + Send + Sync + 'static) -> Result<IrqHandle, IrqError> {
     check_range(irq)?;
-    // Allocate before taking the lock.
     let handler = Box::into_raw(Box::new(Box::new(handler) as Handler));
 
     let mut used = USED_SLOTS.lock();
     let slot = (!*used).trailing_zeros() as usize;
     if slot >= MAX_HANDLERS {
         drop(used);
-        // SAFETY: allocated just above and not shared with anyone yet.
+        // SAFETY: `handler` was allocated above and has not been shared.
         drop(unsafe { Box::from_raw(handler) });
         return Err(IrqError::NoFreeSlots);
     }
@@ -150,14 +130,12 @@ pub fn register(irq: Irq, handler: impl Fn(Irq) -> IrqStatus + Send + Sync + 'st
     let line = &LINES[irq.0 as usize];
     SLOTS[slot].handler.store(handler, Ordering::Relaxed);
     SLOTS[slot].next.store(line.head.load(Ordering::Relaxed), Ordering::Relaxed);
-    // Publishes the slot's fields to any core walking the line.
     line.head.store(slot as u16, Ordering::Release);
 
     Ok(IrqHandle { irq, slot: slot as u16 })
 }
 
-/// Removes a handler and drops it. When this returns, the handler is not
-/// running on any core and will not be called again.
+/// Removes and drops a handler after all active dispatches finish.
 ///
 /// Must not be called from a handler of the same line (it would wait for
 /// itself).
@@ -187,18 +165,16 @@ pub fn unregister(handle: IrqHandle) -> Result<(), IrqError> {
         }
     }
 
-    // Unlinked: new dispatches cannot reach the slot, so wait out the ones
-    // that already can. (Lock released: a dispatch must not be stuck behind it.)
+    // Let active dispatches finish without holding the lock.
     while line.in_flight.load(Ordering::Acquire) != 0 {
         core::hint::spin_loop();
     }
 
-    // Nothing can reach the handler any more; free it before the slot is
-    // handed out again. Its destructor runs outside the lock.
+    // Free the unlinked handler before reusing its slot.
     let handler = SLOTS[handle.slot as usize].handler.swap(ptr::null_mut(), Ordering::Acquire);
     if !handler.is_null() {
-        // SAFETY: stored by `register` from `Box::into_raw`, and the slot was
-        // unlinked and drained above, so this is the last use.
+        // SAFETY: `register` stored this pointer with `Box::into_raw`. The
+        // slot was unlinked and drained above, so this is the last use.
         drop(unsafe { Box::from_raw(handler) });
     }
 
@@ -207,13 +183,9 @@ pub fn unregister(handle: IrqHandle) -> Result<(), IrqError> {
     Ok(())
 }
 
-/// Hooks `handler` to the `index`th interrupt of `device`, programs the
-/// line the way the firmware says it is wired, and enables it: the usual
-/// sequence for a driver.
+/// Configures and enables the device's `index`th interrupt from firmware data.
 ///
-/// A driver whose interrupt controller has not bound yet gets
-/// [`IrqError::NoController`]; probe it again later (return
-/// [`ProbeError::Defer`]).
+/// Returns [`IrqError::NoController`] if no controller is bound.
 pub fn request(
     device: &Device,
     index: usize,
@@ -226,7 +198,7 @@ pub fn request(
     request_irq(spec.irq, spec.trigger, spec.polarity, handler)
 }
 
-/// Like [`request`], for a line the caller already knows by number.
+/// Requests an interrupt by number and configuration.
 pub fn request_irq(
     irq: Irq,
     trigger: Trigger,
@@ -242,8 +214,6 @@ pub fn request_irq(
     }
     Ok(handle)
 }
-
-// -------------------------------- Line Control --------------------------------
 
 /// Unmasks `irq` at the controller.
 pub fn enable(irq: Irq) -> Result<(), IrqError> {
@@ -263,34 +233,30 @@ pub fn configure(irq: Irq, trigger: Trigger, polarity: Polarity) -> Result<(), I
     controller()?.configure(irq, trigger, polarity)
 }
 
-/// Routes `irq` to `cpu`, where the controller can.
+/// Routes `irq` to `cpu` if the controller supports it.
 pub fn set_affinity(irq: Irq, cpu: CpuId) -> Result<(), IrqError> {
     check_range(irq)?;
     controller()?.set_affinity(irq, cpu)
 }
 
-/// The interrupt number of software line `n` (0..16), if the controller has it.
+/// Returns the supported interrupt number for software line `n` (0..16).
 pub fn software_irq(n: u8) -> Option<Irq> {
     active_controller()?.software_irq(n)
 }
 
-// Triggers software interrupt `irq` on the calling core. Interrupts still
-/// have to be enabled on the core (and the line registered and enabled) for
-/// the handler to run.
+/// Triggers `irq` on this core. Interrupts and the line must be enabled.
 pub fn raise_self(irq: Irq) -> Result<(), IrqError> {
     check_range(irq)?;
     controller()?.raise_self(irq)
 }
 
-/// How legacy ISA line `line` (0..16) is wired on this machine, after any
-/// firmware overrides. `None` on machines without ISA interrupts.
+/// Returns the wiring for legacy ISA line `line` (0..16), including firmware
+/// overrides, or `None` if ISA interrupts are unavailable.
 pub fn isa_irq(line: u8) -> Option<IrqConfig> {
     active_controller()?.isa_irq(line)
 }
 
-// -------------------------------- Dispatch --------------------------------
-
-/// Calls every handler registered on `irq`. `None` means there was no handler.
+/// Calls handlers registered on `irq`, or returns `None` if there are none.
 pub fn dispatch(irq: Irq) -> Option<IrqStatus> {
     let line = LINES.get(irq.0 as usize)?;
 
@@ -304,9 +270,9 @@ pub fn dispatch(irq: Irq) -> Option<IrqStatus> {
         let handler = slot.handler.load(Ordering::Relaxed);
         cursor = slot.next.load(Ordering::Acquire);
 
-        // SAFETY: published by `register` before the slot was linked in, and
-        // neither freed nor recycled while `in_flight` is nonzero
-        // (`unregister` waits for it).
+        // SAFETY: `register` publishes the handler before linking the slot.
+        // The handler cannot be freed or the slot reused while `in_flight` is
+        // nonzero; `unregister` waits for all dispatches to finish.
         let handler = unsafe { &*handler };
         any = true;
         if handler(irq) == IrqStatus::Handled {
@@ -322,19 +288,13 @@ pub fn dispatch(irq: Irq) -> Option<IrqStatus> {
     }
 }
 
-/// What the architecture entry code calls once it has saved the interrupted
-/// context: asks the controller what fired, runs its handlers, signals end of
-/// interrupt.
+/// Handles an interrupt after architecture entry saves the context.
 ///
-/// `cpu_vector` is the vector the CPU reported (x86), or `None` where the
-/// controller identifies the interrupt itself (the GIC), in which case this
-/// drains every pending interrupt before returning.
+/// `cpu_vector` is the CPU vector (x86), or `None` when the controller claims
+/// interrupts directly (GIC), in which case pending interrupts are drained.
 pub fn handle_interrupt(cpu_vector: Option<u32>) {
     let entered = sched::irq_enter();
     dispatch_pending(cpu_vector);
-    // After the controller has been told the interrupt is over: this is where
-    // the scheduler may switch to another task. The interrupted one resumes
-    // here later and returns from the interrupt as usual.
     sched::irq_exit(entered);
 }
 
@@ -348,8 +308,7 @@ fn dispatch_pending(cpu_vector: Option<u32>) {
         };
 
         if dispatch(claim.irq).is_none() {
-            // Nobody is listening. Mask it, or a level-triggered line would
-            // fire again the instant it is acknowledged.
+            // Mask unhandled lines to stop level-triggered interrupts firing again.
             UNHANDLED.fetch_add(1, Ordering::Relaxed);
             let _ = controller.disable(claim.irq);
         }
@@ -361,12 +320,12 @@ fn dispatch_pending(cpu_vector: Option<u32>) {
     }
 }
 
-/// Interrupts that fired with no handler registered (the line was masked).
+/// Count of interrupts with no registered handler.
 pub fn unhandled_count() -> u32 {
     UNHANDLED.load(Ordering::Relaxed)
 }
 
-/// Interrupts the controller reported nothing pending for.
+/// Count of spurious interrupts reported by the controller.
 pub fn spurious_count() -> u32 {
     SPURIOUS.load(Ordering::Relaxed)
 }

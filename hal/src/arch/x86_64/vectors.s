@@ -1,10 +1,5 @@
-// x86_64 exception and interrupt entry stubs (vectors 0-255).
-//
-// Every stub normalises the frame to
-//   [vector][error code (real or 0)][rip][cs][rflags][rsp][ss]
-// then jumps to isr_common, which saves the GPRs and calls the Rust handler
-// `x86_exception_handler(&mut ExceptionContext)` (efiapi / Win64 convention:
-// first argument in rcx, 32 bytes of shadow space).
+// Normalize exception frames to [vector][error][rip][cs][rflags][rsp][ss].
+// `isr_common` saves GPRs and calls Rust using the Win64 ABI.
 
 .section .text.x86_isr,"xr"
 .balign 16
@@ -50,8 +45,7 @@ isr_common:
     push r14
     push r15
 
-    // The Rust handler may use SSE registers, and an interrupt can arrive
-    // anywhere, so the interrupted code's FPU/SSE state is saved around it.
+    // Interrupts can arrive anywhere, so preserve FPU/SSE state around Rust.
     mov rbp, rsp
     and rsp, -16
     sub rsp, 512
@@ -81,10 +75,8 @@ isr_common:
     add rsp, 16
     iretq
 
-// Vectors 32-255 (external interrupts, IPIs). 224 identical 16-byte stubs:
-// `push 0` fills the error-code slot and `call irq_common` pushes an address
-// from which the vector is recovered, so no per-stub symbol or immediate is
-// needed. The Rust side computes each gate address as irq_stub_first + 16 * n.
+// Vectors 32-255 share 224 fixed-size stubs; `irq_common` derives the vector
+// from the return address, and Rust computes each gate from the 16-byte stride.
 .balign 16
 .global irq_stub_first
 irq_stub_first:
@@ -94,8 +86,7 @@ irq_stub_first:
     .balign 16
 .endr
 
-// The return address `call` pushed is stub_start + 7; turn it into the vector
-// in place, leaving [vector][error code 0][rip][cs][rflags][rsp][ss].
+// Recover the vector from the call return address, preserving the normalized frame.
 irq_common:
     push rax
     push rcx

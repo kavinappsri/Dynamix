@@ -1,4 +1,4 @@
-//! Time related functions for Aarch64
+//! AArch64 clock and timer support.
 
 use core::arch::asm;
 

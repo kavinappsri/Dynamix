@@ -18,8 +18,7 @@ pub fn hlt_frvr() -> ! {
 #[derive(Clone, Copy, Debug)]
 pub struct IrqState(usize);
 
-/// Masks interrupts on the current core and returns what the state was
-/// before.
+/// Masks interrupts and returns their previous state.
 #[inline]
 pub fn irq_save() -> IrqState {
     let daif: usize;
@@ -85,8 +84,7 @@ pub unsafe fn set_percpu_base(base: usize) {
 
 /// The value passed to [`set_percpu_base`] on this core.
 ///
-/// Not `pure`, for the same reason as on the other architectures: a context
-/// switch can move the caller to another core.
+/// Not pure: a context switch may move the caller to another core.
 #[inline]
 pub fn percpu_base() -> usize {
     let base: usize;

@@ -5,19 +5,12 @@
 
 extern crate alloc;
 
-/// Byte streams (UART, screen, ...) that the console reads from and writes to.
 pub mod io;
-/// Keyboard input as a byte stream.
 pub mod keyboard;
-/// Line-oriented console over an input stream and an output stream.
 pub mod console;
-/// Embedded boot-logo rendering.
 pub mod logo;
-/// The 8x8 bitmap font used for on-screen text.
 pub mod font;
-/// Text output on a framebuffer.
 pub mod text_display;
-/// The command shell.
 pub mod shell;
 mod global;
 pub mod selftest;
@@ -26,25 +19,21 @@ use core::fmt::Write;
 use core::panic::PanicInfo;
 
 use crate::global::*;
-
+use crate::selftest::{heap_test, irq_test, sched_test, time_test, timer_test, work_test};
+use crate::io::{Broadcast, InputStream, OutputStream, SerialStream, StreamWriter};
+use crate::keyboard::KeyboardStream;
+use crate::text_display::TextDisplay;
 use hal::device::class::framebuffer::Framebuffer;
 use hal::mem::addr::{PhysAddr, PhysRange};
 use hal::firmware::boot_info::BootInfo;
 use hal::arch::cpu;
-use selftest::{heap_test, irq_test, sched_test, time_test, timer_test, work_test};
 
-use crate::io::{Broadcast, InputStream, OutputStream, SerialStream, StreamWriter};
-use crate::keyboard::KeyboardStream;
-use crate::text_display::TextDisplay;
-
-/// Every panic ends up in the HAL's fault reporter, which prints the same
-/// report as a CPU exception would (message, location, backtrace) and halts.
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     hal::runtime::fault::panic(info)
 }
 
-/// Prints a self-test verdict.
+/// prints a self-test verdict.
 fn report_selftest<E: core::fmt::Display>(log: &mut impl Write, name: &str, outcome: Result<(), E>) {
     let _ = match outcome {
         Ok(()) => writeln!(log, "[+] {} self-test passed", name),
@@ -55,14 +44,13 @@ fn report_selftest<E: core::fmt::Display>(log: &mut impl Write, name: &str, outc
 hal::entry!(kernel_main);
 
 fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
-    // Exceptions must be initialized first
+    // exceptions initialized first
     hal::runtime::fault::init();
 
     hal::mem::mmu::init().expect("MMU init failed");
 
     let hardware = boot_info.hardware.as_ref();
-
-    // Map the firmware framebuffer first, so a fault can still be reported on screen
+    
     if let Some(fb) = boot_info.framebuffer {
         let window = PhysRange::new(PhysAddr::new(fb.base()), fb.size());
         if hal::mem::mmu::map_normal_nc(window).is_ok() {
@@ -70,11 +58,9 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
         }
     }
 
-    // Physical memory: keep the kernel image and the hardware description
-    // out of the free pool.
+    // physical memory
     let mut reserved = [PhysRange::EMPTY; 2];
     let mut reserved_count = 0;
-
     let kernel_image = hal::mem::mmu::kernel_image_range();
     if !kernel_image.is_empty() {
         reserved[reserved_count] = kernel_image;
@@ -84,25 +70,22 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
         reserved[reserved_count] = range;
         reserved_count += 1;
     }
-
-    hal::mem::pmm::init(boot_info.memory_regions.as_slice(), &reserved[..reserved_count]).expect("Physical memory manager init failed");
-
-    hal::runtime::sched::init().expect("Scheduler init failed");
-    hal::runtime::work::start_worker().expect("Work queue worker failed to start");
+    
+    hal::mem::pmm::init(boot_info.memory_regions.as_slice(), &reserved[..reserved_count])
+        .expect("Physical memory manager init failed");
+    hal::runtime::sched::init()
+        .expect("Scheduler init failed");
+    hal::runtime::work::start_worker()
+        .expect("Work queue worker failed to start");
 
     let hardware_init = hardware.map(|hardware| hardware.init());
 
-    // Every device the firmware describes gets its driver here: serial ports,
-    // the interrupt controller, clocks, power domains and displays alike. The
-    // call is the same on every architecture.
+    // device initialization
     let device_report = match (hardware, &hardware_init) {
         (Some(hardware), Some(Ok(()))) => Some(hal::device::init(hardware)),
         _ => None,
     };
-
-    // The kernel's output: the console serial port (the first one that was
-    // bound) and the display, as text. Either may be missing; whatever is
-    // there gets every message from here on.
+    
     let uart = hal::device::class::serial::primary().map(SerialStream);
     let display: Option<&'static dyn Framebuffer> = hal::device::class::framebuffer::primary()
         .or_else(|| hal::runtime::fault::framebuffer().map(|fb| fb as &'static dyn Framebuffer));
@@ -144,10 +127,7 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
         report_selftest(&mut log, "Heap", heap_test::run(&HEAP));
         report_selftest(&mut log, "Timer", time_test::run());
     }
-
-    // The interrupt controller was bound with the rest of the devices above,
-    // and the interrupt service started as soon as it was (drivers that use an
-    // interrupt, like the keyboard's, needed it during their probe).
+    
     if hal::runtime::interrupts::is_ready() {
         let _ = writeln!(log, "[+] Interrupt controller ready");
         #[cfg(feature = "selftest")]
@@ -166,7 +146,7 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
         }
     }
 
-    // The interrupt-driven timers
+    // interrupt-driven timers
     if hal::runtime::interrupts::is_ready() {
         let timers_ready = match hal::runtime::timer::init() {
             Ok(()) => {

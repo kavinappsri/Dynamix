@@ -16,7 +16,7 @@ unsafe extern "C" {
 /// Register state captured by the assembly exception vector before Rust runs.
 pub struct ExceptionContext {
     /// General-purpose registers `x0` through `x29`.
-    pub gpr: [u64; 30], // x0 - x29
+    pub gpr: [u64; 30],
     /// Link register (`x30`).
     pub lr: u64,
     /// Exception Link Register, the instruction address that faulted.
@@ -27,22 +27,21 @@ pub struct ExceptionContext {
     pub esr: u64,
     /// Fault Address Register, where applicable.
     pub far: u64,
-    /// Stack pointer of the interrupted code (also keeps the struct 16-byte aligned).
+    /// Stack pointer of the interrupted code; keeps the struct 16-byte aligned.
     pub sp: u64,
 }
 
 const _: () = assert!(core::mem::size_of::<ExceptionContext>() == 288, "must match FRAME_SIZE in vectors.s");
 
-/// Called by the IRQ vector once the interrupted context is saved. Lets the
-/// interrupt service ask the GIC what fired and run its handlers.
+/// Called by the IRQ vector after saving the interrupted context.
 #[unsafe(no_mangle)]
 extern "C" fn aarch64_irq_entry(_ctx: &mut ExceptionContext) {
     crate::runtime::interrupts::handle_interrupt(None);
 }
 
-/// Installs the assembly exception table in `VBAR_EL1`.
+/// Installs the exception table in `VBAR_EL1`.
 ///
-/// This must run at EL1 before exceptions are enabled.
+/// Must run at EL1 before exceptions are enabled.
 pub fn init() {
     unsafe {
         let vector_addr = &vector_table_el1 as *const _ as u64;

@@ -1,4 +1,4 @@
-//! Time related functions for armv7
+//! ARMv7 clock and timer support.
 
 use core::arch::asm;
 

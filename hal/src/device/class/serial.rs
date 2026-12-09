@@ -1,4 +1,4 @@
-//! Interfaces shared by serial devices.
+//! Serial device interface.
 
 use alloc::boxed::Box;
 
@@ -8,9 +8,6 @@ use crate::util::registry::{Class, Entry, Iter};
 static SERIALS: Class<dyn Serial> = Class::new();
 
 /// A polling serial device.
-///
-/// Interrupt and configuration support belong in the driver once the kernel has
-/// the infrastructure to use them.
 pub trait Serial: Sync {
     /// Blocks until `byte` has been transmitted.
     fn write_byte(&self, byte: u8);
@@ -26,7 +23,7 @@ pub trait Serial: Sync {
     }
 }
 
-/// Adapts a [`Serial`] device to [`core::fmt::Write`]
+/// Adapts a [`Serial`] device to [`core::fmt::Write`].
 pub struct SerialWriter<'a>(pub &'a dyn Serial);
 
 impl core::fmt::Write for SerialWriter<'_> {
@@ -36,25 +33,23 @@ impl core::fmt::Write for SerialWriter<'_> {
     }
 }
 
-/// The console: the serial port firmware names as its own if it names one,
-/// else the first that was bound.
-///
-/// Lock-free and allocation-free, so the panic and fault paths can use it.
+/// The firmware-selected console port, or the first bound port.
+/// Lock-free and allocation-free for use in panic and fault paths.
 pub fn primary() -> Option<&'static dyn Serial> {
     SERIALS.primary()
 }
 
-/// Every serial port that was bound, in the order they were bound.
+/// Bound serial ports, in registration order.
 pub fn iter() -> Iter<Entry<dyn Serial>> {
     SERIALS.iter()
 }
 
-/// Makes `entry`, one of [`serials`], the console.
+/// Makes `entry` the console.
 pub fn prefer(entry: &'static Entry<dyn Serial>) {
     SERIALS.prefer(entry);
 }
 
-/// Called by a driver's probe to hand over the serial port it started on `device`.
+/// Registers the serial port started on `device` by a driver's probe.
 pub fn register(device: &'static Device, uart: impl Serial + 'static) -> &'static dyn Serial {
     let uart: &'static dyn Serial = Box::leak(Box::new(uart));
     SERIALS.register(device, uart);

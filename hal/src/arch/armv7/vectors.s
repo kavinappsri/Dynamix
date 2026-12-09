@@ -1,17 +1,7 @@
 .section .text.vectors
 .global vector_table
 
-/*
- * ARM32 Vector Table (VBAR aligned to 32 bytes)
- * 0x00: Reset
- * 0x04: Undefined Instruction
- * 0x08: Software Interrupt (SVC)
- * 0x0C: Prefetch Abort
- * 0x10: Data Abort
- * 0x14: Reserved
- * 0x18: IRQ
- * 0x1C: FIQ
- */
+/* VBAR-aligned vector table: reset, undefined, SVC, prefetch/data abort, reserved, IRQ, FIQ. */
 .balign 32
 vector_table:
     b reset_handler           /* 0x00 */
@@ -23,19 +13,9 @@ vector_table:
     b irq_handler             /* 0x18 */
     b fiq_handler             /* 0x1C */
 
-/*
- * Fatal exception entry. Runs on the exception mode's own stack (set up by
- * armv7_init_fault_stacks below), so it works whatever state the kernel's SVC
- * stack is in.
- *
- *   vector_id   index handed to rust_exception_handler
- *   lr_adjust   bytes to subtract from lr to get the faulting instruction:
- *               4 for undefined/prefetch abort/SVC/FIQ, 8 for data aborts
- *   abort_kind  1 = data abort (read DFAR/DFSR), 2 = prefetch abort (IFAR/IFSR),
- *               0 = neither
- *
- * Frame (80 bytes), shared with `ExceptionContext` in exceptions.rs:
- *   r0-r12 @ 0..48, sp @ 52, lr @ 56, pc @ 60, spsr @ 64, far @ 68, fsr @ 72
+/* Fatal entries use the exception mode's stack set up below.
+ * lr_adjust corrects the faulting PC; abort_kind selects DFAR/DFSR or IFAR/IFSR.
+ * The 80-byte frame must match `ExceptionContext` in exceptions.rs.
  */
 .macro EXCEPTION_ENTRY vector_id, lr_adjust, abort_kind
     sub lr, lr, #\lr_adjust    /* address of the faulting instruction */
@@ -46,10 +26,8 @@ vector_table:
     mrs r0, spsr
     str r0, [sp, #64]          /* spsr */
 
-    /*
-     * sp and lr of the mode that was interrupted live in that mode's banked
-     * registers: step into it (masked, never user mode, which could not step
-     * back), copy them out, and return to this mode.
+    /* The interrupted mode's sp and lr are banked. Switch with IRQ/FIQ masked,
+     * use system mode instead of user mode, copy them, then restore this mode.
      */
     mrs r4, cpsr
     bic r1, r0, #0x3f          /* drop T and the mode bits */
@@ -96,12 +74,8 @@ prefetch_abort_handler: EXCEPTION_ENTRY 3, 4, 2
 data_abort_handler:     EXCEPTION_ENTRY 4, 8, 1
 reserved_handler:       EXCEPTION_ENTRY 5, 0, 0
 
-/*
- * IRQ: the kernel runs in SVC mode, so rather than set up a stack for IRQ
- * mode, the return state is pushed onto the SVC stack (srs), the core is
- * switched to SVC (still masked), and the handler runs there. rfe returns
- * and restores the interrupted CPSR in one go.
- * The kernel is compiled soft-float, so no VFP/NEON state needs saving.
+/* IRQs run on the SVC stack; srs/rfe save and restore the exception state.
+ * The soft-float kernel needs no VFP/NEON state save.
  */
 irq_handler:
     sub lr, lr, #4              /* address of the interrupted instruction */
@@ -117,12 +91,8 @@ irq_handler:
 
 fiq_handler:            EXCEPTION_ENTRY 7, 4, 0
 
-/*
- * Gives the abort, undefined-instruction and FIQ modes a stack of their own.
- * Only the SVC stack is set up at boot; without these, the first fatal
- * exception would push its frame through an uninitialised banked sp and die
- * silently. Called once from arch::armv7::exceptions::init, in a privileged mode,
- * with interrupts masked.
+/* Initializes abort, undefined-instruction, and FIQ stacks before exceptions
+ * can use their banked stack pointers. Called once with interrupts masked.
  */
 .arm
 .global armv7_init_fault_stacks

@@ -1,7 +1,4 @@
-//! Armv7 post boot mmu support
-//!
-//! On-demand mapping of additional physical memory into TTBR0. Can be
-//! mapped as either device or normal
+//! ARMv7 post-boot mappings for normal and device memory.
 
 use crate::mem::addr::{PhysAddr, PhysRange};
 use crate::mem::mmu::MmuError;
@@ -24,9 +21,9 @@ static MMU_STATE_READY: AtomicU32 = AtomicU32::new(0);
 
 
 
-/// Number of 4-byte descriptors per L1 table (16KB table / 4 bytes each).
+/// Descriptors per 16 KiB L1 table.
 const L1_ENTRIES: usize = 4096;
-/// Number of 4-byte descriptors per L2 table (1KB table / 4 bytes each).
+/// Descriptors per 1 KiB L2 table.
 const L2_ENTRIES: usize = 256;
 
 /// L1 section descriptor byte size (short-descriptor format).
@@ -36,53 +33,45 @@ const L2_PAGE_SIZE: u32 = 4 * 1024; // 4KB
 
 // Descriptor bit definitions (VMSAv7 short-descriptor format).
 
-/// Bits[1:0] = 0b01: L1 entry is a page-table (coarse) descriptor pointing
-/// at an L2 table.
+/// L1 coarse-table descriptor.
 const L1_DESC_TABLE: u32 = 0b01;
-/// Bits[1:0] = 0b10: L1 entry is a 1MB section descriptor.
+/// L1 section descriptor.
 const L1_DESC_SECTION: u32 = 0b10;
-/// Bits[1:0] = 0b10: L2 entry is a 4KB small-page descriptor
+/// L2 small-page descriptor.
 const L2_DESC_SMALL_PAGE: u32 = 0b10;
 
-/// AP[1:0] = 0b11, AP[2] = 0: full read/write access for privileged and
-/// unprivileged accesses. Section descriptors store AP[1:0] in bits[11:10],
-/// while small-page descriptors store them in bits[5:4].
+/// Full read/write access for privileged and unprivileged mappings.
 const DESC_AP_FULL_SECTION: u32 = 0b11 << 10;
 const DESC_AP_FULL_PAGE: u32 = 0b11 << 4;
-/// Shareable (bit16 for sections, bit10 for small pages -- see MemType).
+/// Shareable section and page attributes.
 const DESC_S_SECTION: u32 = 1 << 16;
 const DESC_S_PAGE: u32 = 1 << 10;
-
-/// TEX=0b001, C=1, B=1: Normal memory, outer & inner write-back
-/// write-allocate. TEX lives at bits[14:12] for sections, bits[8:6] for
-/// small pages; C/B sit at bits[3:2] for both.
+/// Normal write-back, write-allocate memory attributes.
 const DESC_NORMAL_SECTION: u32 = (0b001 << 12) | (1 << 3) | (1 << 2);
 const DESC_NORMAL_PAGE: u32 = (0b001 << 6) | (1 << 3) | (1 << 2);
-/// TEX=0b001, C=0, B=0: Normal memory, non-cacheable (outer & inner).
+/// Normal non-cacheable memory attributes.
 const DESC_NORMAL_NC_SECTION: u32 = 0b001 << 12;
 const DESC_NORMAL_NC_PAGE: u32 = 0b001 << 6;
-/// TEX=0, C=0, B=0: Strongly-ordered/Device memory, used for MMIO.
+/// Strongly ordered device memory for MMIO.
 const DESC_DEVICE: u32 = 0;
 
 
 
-/// Converts a higher-half kernel address to its physical address.
+/// Converts a higher-half kernel address to physical.
 fn to_phys(address: u32) -> u32 {
     address.wrapping_sub(KERNEL_VIRTUAL_OFFSET.load(Ordering::Relaxed))
 }
 
 
-/// The fixed L1 translation table: 4096 x 4-byte descriptors, 16KB total,
-/// 16KB-aligned. Built at boot time; never bump-allocated.
+/// Fixed, 16 KiB-aligned L1 translation table built at boot.
 #[repr(C, align(16384))]
 struct L1Table([u32; L1_ENTRIES]);
 
-/// An L2 (coarse) page table: 256 x 4-byte descriptors, 1KB total,
-/// 1KB-aligned. Bump-allocated on demand from `.devicetables`.
+/// 1 KiB-aligned L2 table, allocated on demand from `.devicetables`.
 #[repr(C, align(1024))]
 struct L2Table([u32; L2_ENTRIES]);
 
-/// Bump allocator over the `.devicetables` region, handing out L2 tables.
+/// Bump allocator for L2 tables in `.devicetables`.
 struct TableBumpAllocator {
     next: *mut L2Table,
     end: *mut L2Table,
@@ -165,13 +154,11 @@ fn map_range(
     Ok(())
 }
 
-/// Returns the L2 table pointed to by `root.0[idx]`, allocating and
-/// installing a fresh one if that entry is not yet a valid table descriptor.
+/// Returns the L2 table at `root.0[idx]`, allocating it if absent.
 ///
 /// # Errors
-/// Returns [`MmuError::OutOfTableSpace`] if the L1 slot already holds a
-/// 1MB section (would require splitting - not supported) or the bump
-/// allocator is exhausted.
+/// Returns [`MmuError::OutOfTableSpace`] if splitting a section is needed or
+/// the table allocator is exhausted.
 fn l2_table_at_or_alloc<'a>(
     root: &mut L1Table,
     idx: usize,
@@ -185,14 +172,13 @@ fn l2_table_at_or_alloc<'a>(
         root.0[idx] = to_phys(new_table as u32) | L1_DESC_TABLE;
         new_table
     } else {
-        // Entry is already a 1MB section descriptor covering this index;
-        // splitting an existing section into pages isn't supported.
+        // Splitting an existing section into pages is unsupported.
         return Err(MmuError::OutOfTableSpace);
     };
     Ok(unsafe { &mut *table_ptr })
 }
 
-/// Publishes the live `TTBR0` root.
+/// Initializes state from the live `TTBR0` root.
 pub fn init() -> Result<(), MmuError> {
     if MMU_STATE_READY.compare_exchange(0, u32::MAX, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return Err(MmuError::AlreadyInitialized);
@@ -209,8 +195,7 @@ pub fn init() -> Result<(), MmuError> {
         devicetables_end = &raw const _devicetables_end as u32;
     }
 
-    // TTBR0's low bits hold walk attributes (see boot.s), not part of
-    // the base address; the L1 table is 16KB-aligned so bits[13:0] are free.
+    // TTBR0's low bits hold walk attributes; the L1 table is 16 KiB-aligned.
     let ttbr0_root = ttbr0_root & 0xFFFF_C000;
     TTBR0_ROOT.store(ttbr0_root, Ordering::Relaxed);
     KERNEL_VIRTUAL_OFFSET.store(boottables_start.wrapping_sub(ttbr0_root), Ordering::Relaxed);
@@ -221,20 +206,17 @@ pub fn init() -> Result<(), MmuError> {
     Ok(())
 }
 
-/// Identity-maps `len` bytes of ordinary (cacheable) memory starting at
-/// the physical address `phys`
+/// Identity-maps `len` bytes of cacheable memory starting at `phys`.
 fn map_normal_raw(phys: u32, len: u32) -> Result<(), MmuError> {
     map_impl(phys, len, MemType::Normal)
 }
 
-/// Identity-maps `len` bytes of Normal, non-cacheable memory starting at
-/// the physical address `phys`
+/// Identity-maps `len` bytes of non-cacheable memory starting at `phys`.
 fn map_normal_nc_raw(phys: u32, len: u32) -> Result<(), MmuError> {
     map_impl(phys, len, MemType::NormalNonCacheable)
 }
 
-/// Identity-maps `len` bytes of device (MMIO) memory starting at the
-/// physical address `phys`
+/// Identity-maps `len` bytes of device memory starting at `phys`.
 fn map_device_raw(phys: u32, len: u32) -> Result<(), MmuError> {
     map_impl(phys, len, MemType::Device)
 }
@@ -328,7 +310,7 @@ fn remap_range(root: &mut L1Table, alloc: &mut TableBumpAllocator, start: u32, l
                 continue;
             }
 
-            // Partial coverage
+            // Split the section when only part of it is being remapped.
             let old_page_bits = {
                 let old_type = section_mem_type(entry);
                 old_type.page_bits() & PAGE_ATTR_MASK

@@ -1,4 +1,4 @@
-//! Dynamix log
+//! Kernel log ring.
 //!
 //! # Record Format
 //!
@@ -22,20 +22,18 @@ use crate::device::class::serial;
 use crate::util::sync::{IrqSpinLock, IrqSpinLockGuard};
 use crate::runtime::timer;
 
-/// Bytes of storage for records.
 pub const CAPACITY: usize = 64 * 1024;
 
-/// Longest line in one record..
+/// Maximum text bytes in one record.
 pub const LINE_CAPACITY: usize = 256;
 
 const HEADER_LEN: usize = 24;
 const RECORD_VERSION: u8 = 1;
 
-/// Who wrote a record.
+/// Log source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Source {
-    /// The kernel itself.
     Kernel = 0,
     /// ACPICA's output.
     Acpi = 1,
@@ -64,7 +62,7 @@ impl Source {
     }
 }
 
-/// How much a record matters.
+/// Severity of a record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum Level {
@@ -85,31 +83,27 @@ impl Level {
     }
 }
 
-/// One record, copied out of the ring. The text went into the caller's buffer.
+/// Metadata for a record read from the ring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
     pub seq: u64,
     pub time_ns: u64,
     pub source: Source,
     pub level: Level,
-    /// Bytes of text copied (cut to the buffer's size if the record is longer).
+    /// Text bytes copied to the caller's buffer.
     pub len: usize,
 }
 
-/// What [`read_from`] found.
+/// Result of [`read_from`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Read {
-    /// The record asked for, or the oldest one still there. `None` when
-    /// there is nothing at or after the sequence number.
+    /// Requested record or oldest stored; `None` if no later record exists.
     pub record: Option<Record>,
-    /// What to ask for next.
     pub next_seq: u64,
-    /// How many records between the asked-for sequence number and the first
-    /// one returned had already been overwritten.
+    /// Records overwritten before the returned record.
     pub lost: u64,
 }
 
-/// A snapshot of the ring's bookkeeping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stats {
     pub capacity: usize,
@@ -138,16 +132,13 @@ impl Line {
 
 struct Log<const N: usize> {
     data: [u8; N],
-    /// Positions count bytes ever written, not offsets: the byte at position
-    /// `p` lives at `data[p % CAPACITY]`. `head` is the oldest record's start
-    /// and `end` is one past the newest.
+    /// Monotonic byte positions; ring offsets are positions modulo `N`.
     head: u64,
     end: u64,
     first_seq: u64,
     next_seq: u64,
     dropped: u64,
-    /// Where the last reader found a record, so reading in order does not
-    /// re-walk the ring from the start each time.
+    /// Cached position for sequential reads.
     hint_seq: u64,
     hint_pos: u64,
     lines: [Line; Source::COUNT],
@@ -200,8 +191,6 @@ impl<const N: usize> Log<N> {
         usize::from(u16::from_le_bytes(bytes))
     }
 
-    /// Drops the oldest record to make room. The one place records get lost,
-    /// and so the place a sink would take them first.
     fn evict_oldest(&mut self) -> bool {
         if self.head == self.end {
             return false;
@@ -235,7 +224,6 @@ impl<const N: usize> Log<N> {
         self.next_seq += 1;
     }
 
-    /// Turns the source's pending line into a record.
     fn commit(&mut self, source: Source) {
         let index = source as usize;
         let len = self.lines[index].len;
@@ -294,7 +282,7 @@ impl<const N: usize> Log<N> {
             return Read { record: None, next_seq: self.next_seq.max(seq), lost };
         }
 
-        // Start from where the last read ended if that is still in the ring.
+        // Reuse the cached position when it is still valid.
         let (mut at_seq, mut position) = if self.hint_seq >= self.first_seq && self.hint_seq <= wanted {
             (self.hint_seq, self.hint_pos)
         } else {
@@ -329,11 +317,9 @@ impl<const N: usize> Log<N> {
 
 static LOG: IrqSpinLock<Log<CAPACITY>> = IrqSpinLock::new(Log::new());
 
-/// Which sources also print to the serial port as they log.
 static ECHO: [AtomicBool; Source::COUNT] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
 
-/// Makes a source also print every finished line to the serial port (once
-/// there is one). Off for all sources by default.
+/// Echoes completed lines from `source` to serial when available.
 pub fn set_echo(source: Source, on: bool) {
     ECHO[source as usize].store(on, Ordering::Relaxed);
 }
@@ -349,9 +335,7 @@ fn echo(source: Source, text: &[u8]) {
     }
 }
 
-/// Appends a piece of a line. A record is created when a `\n` comes by (or
-/// when the line reaches [`LINE_CAPACITY`]). Meant for sources that print in
-/// fragments; for anything else use [`log`].
+/// Appends bytes to a line, committing on `\n` or at [`LINE_CAPACITY`].
 pub fn write_fragment(source: Source, level: Level, bytes: &[u8]) {
     LOG.lock().push(source, level, bytes);
 }
@@ -371,19 +355,17 @@ pub fn log(source: Source, level: Level, args: fmt::Arguments<'_>) {
     write_fragment(source, level, b"\n");
 }
 
-/// The ring's bookkeeping right now.
+/// Returns ring statistics.
 pub fn stats() -> Stats {
     LOG.lock().stats()
 }
 
-/// Copies out the record with sequence number `seq` (or the oldest one after
-/// it, if `seq` was already overwritten). See the module docs.
+/// Copies the record at `seq`, or the oldest stored record after it.
 pub fn read_from(seq: u64, text: &mut [u8]) -> Read {
     LOG.lock().read_from(seq, text)
 }
 
-/// Writes one record the way `dmesg` shows it:
-/// `[   12.345678] acpi: text`.
+/// Formats one log record.
 fn print_record(out: &mut dyn fmt::Write, record: &Record, text: &[u8]) -> fmt::Result {
     let micros = record.time_ns / 1_000;
     write!(out, "[{:>5}.{:06}] {}: ", micros / 1_000_000, micros % 1_000_000, record.source.name())?;
@@ -394,17 +376,15 @@ fn print_record(out: &mut dyn fmt::Write, record: &Record, text: &[u8]) -> fmt::
     out.write_char('\n')
 }
 
-/// What [`dump`] ended with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dump {
-    /// Where to continue from next time.
+    /// Sequence number to resume from.
     pub next_seq: u64,
-    /// Records that were overwritten before they could be printed.
+    /// Records overwritten before printing.
     pub lost: u64,
 }
 
-/// Prints every record from `from_seq` on, oldest first. Pass 0 for
-/// everything still stored. The lock is not held while printing.
+/// Prints records from `from_seq` onward, oldest first, without holding the lock.
 pub fn dump(out: &mut dyn fmt::Write, from_seq: u64) -> Dump {
     let mut text = [0u8; LINE_CAPACITY];
     let mut cursor = from_seq;
@@ -421,7 +401,7 @@ pub fn dump(out: &mut dyn fmt::Write, from_seq: u64) -> Dump {
     Dump { next_seq: cursor, lost }
 }
 
-/// Prints the last `count` records without ever waiting for the lock
+/// Prints the last `count` records without waiting for the lock.
 pub fn dump_tail_nowait(out: &mut dyn fmt::Write, count: u64) {
     let mut text = [0u8; LINE_CAPACITY];
     let mut cursor = match LOG.try_lock() {

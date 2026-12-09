@@ -1,10 +1,10 @@
-//! `ExitBootServices`, with the retry dance firmware requires.
+//! Exits UEFI Boot Services, retrying when the memory map key is stale.
 
 use crate::util::error::impl_error;
 use super::memory_map::{MemoryMap, MemoryMapError};
 use super::types::{self, EfiBootServices, EfiHandle, EfiStatus};
 
-/// How many times `ExitBootServices` is retried 
+/// Maximum `ExitBootServices` attempts.
 const EXIT_BOOT_SERVICES_ATTEMPTS: usize = 4;
 
 /// Why [`exit_boot_services`] failed.
@@ -27,12 +27,11 @@ impl From<MemoryMapError> for ExitBootServicesError {
     }
 }
 
-/// Fetches the memory map into `map` and calls `ExitBootServices` with its
-/// key, refetching if firmware reports the key as stale.
+/// Refreshes the memory map and exits Boot Services, retrying stale keys.
 ///
 /// # Safety
 /// `image_handle` must be the handle `efi_main` was given, and
-/// `boot_services` must still be valid 
+/// `boot_services` must remain valid (Boot Services not yet exited).
 pub unsafe fn exit_boot_services(
     image_handle: EfiHandle,
     boot_services: *mut EfiBootServices,

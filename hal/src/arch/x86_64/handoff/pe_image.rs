@@ -14,13 +14,12 @@ const RELOC_DIRECTORY_INDEX: u64 = 5;
 const RELOC_ABSOLUTE: u16 = 0;
 const RELOC_DIR64: u16 = 10;
 
-/// Where the image is mapped right now (its higher-half address once paging
-/// has switched over). For diagnostics.
+/// Returns the image's current base address for diagnostics.
 pub(super) fn runtime_base() -> usize {
     (&raw const __ImageBase) as usize
 }
 
-/// Where the firmware put the binary
+/// Image metadata from the firmware-loaded PE image.
 #[derive(Clone, Copy)]
 pub(super) struct ImageInfo {
     pub(super) base: u64,
@@ -29,7 +28,7 @@ pub(super) struct ImageInfo {
     reloc_size: u32,
 }
 
-/// Reads a `T` from an arbitrary address.
+/// Reads a `T` from `address` without alignment requirements.
 ///
 /// # Safety
 /// `address` must be readable for `size_of::<T>()` bytes.

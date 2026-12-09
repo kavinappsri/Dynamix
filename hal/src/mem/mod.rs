@@ -1,5 +1,4 @@
-//! Memory: addresses, the physical memory manager, the kernel heap and the
-//! MMU (forwarded to the architecture backend).
+//! Memory management: address types, the PMM, the kernel heap, and the MMU.
 
 pub mod addr;
 pub mod heap;

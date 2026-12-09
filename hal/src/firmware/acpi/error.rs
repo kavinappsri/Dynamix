@@ -1,19 +1,16 @@
-//! The one error type of the ACPI layer.
+//! ACPI errors.
 
 use core::fmt;
 
-/// Why an ACPI operation failed.
-///
-/// ACPICA reports `AE_*` status codes; the common ones get a name here, the
-/// rest are kept as they came.
+/// ACPI operation failure. Unmapped ACPICA statuses are kept as-is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AcpiError {
-    /// Asked too early: ACPICA (or its namespace) is not up yet.
+    /// ACPICA or its namespace is not ready.
     NotReady,
     /// `init` was already called.
     AlreadyStarted,
-    /// The table, object or device is not there (`AE_NOT_FOUND`).
+    /// Table, object, or device not found (`AE_NOT_FOUND`).
     NotFound,
     /// ACPICA ran out of memory (`AE_NO_MEMORY`).
     NoMemory,
@@ -21,12 +18,11 @@ pub enum AcpiError {
     BadParameter,
     /// ACPICA says it is there already (`AE_ALREADY_EXISTS`).
     AlreadyExists,
-    /// A feature ACPICA (or our OS layer) does not do (`AE_NOT_IMPLEMENTED`).
+    /// Unsupported feature (`AE_NOT_IMPLEMENTED`).
     NotImplemented,
-    /// Something waited too long (`AE_TIME`).
+    /// Operation timed out (`AE_TIME`).
     Timeout,
-    /// The AML interpreter tripped over firmware code (`AE_AML_*`). The
-    /// number is ACPICA's status code.
+    /// AML error; value is ACPICA's status code.
     Aml(u32),
     /// Any other ACPICA status code.
     Status(u32),

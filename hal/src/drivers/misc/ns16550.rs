@@ -7,8 +7,7 @@ use crate::device::class::serial;
 use crate::device::{Device, IoPorts};
 use crate::arch::port::{inb, outb};
 
-/// Upper bound on status polls per transmitted byte, so a machine with no
-/// working UART cannot hang the fault and panic paths that print through it.
+/// Bounds transmit polling so a missing UART cannot hang panic output.
 const TX_POLL_LIMIT: u32 = 100_000;
 
 /// A 16550 UART whose registers sit in I/O port space.
@@ -60,8 +59,7 @@ impl Ns16550 {
 }
 
 impl Serial for Ns16550 {
-    /// Waits (boundedly) for the transmitter to be ready, then sends `byte`.
-    /// The byte is dropped if the UART never becomes ready.
+    /// Waits for the transmitter, then sends `byte`; drops it on timeout.
     fn write_byte(&self, byte: u8) {
         unsafe {
             for _ in 0..TX_POLL_LIMIT {

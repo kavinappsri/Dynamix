@@ -1,10 +1,5 @@
-//! Devices from a device tree.
-//!
-//! Every enabled node with a `compatible` property becomes a device, whether
-//! or not a driver exists for it. Its `reg` entries become memory windows,
-//! translated through the `ranges` of every bus above it. Nodes on buses that
-//! do not map their children into CPU memory (I2C, SPI) get no windows, since
-//! their `reg` is a bus address, not a memory one.
+//! Device-tree devices and their resources. `reg` windows are translated through parent buses;
+//! buses without CPU-addressable children provide no memory windows.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -17,7 +12,7 @@ use crate::firmware::dtb::Dtb;
 
 pub(super) fn enumerate(dtb: &Dtb<'static>) {
     dtb.walk(|walked| {
-        // The root's own `compatible` names the board, not a device.
+        // The root describes the board, not a device.
         if walked.depth() == 0 || !walked.is_enabled() {
             return;
         }
@@ -45,8 +40,7 @@ pub(super) fn enumerate(dtb: &Dtb<'static>) {
 /// The widest interrupt specifier read (`#interrupt-cells`).
 const MAX_INTERRUPT_CELLS: usize = 8;
 
-/// Resolves the `index`th entry of a node's `interrupts`: finds the interrupt
-/// controller it names, which must be bound, and lets it decode the cells.
+/// Resolves an `interrupts` entry through its bound interrupt controller.
 pub(super) fn irq(origin: &FdtOrigin, index: usize) -> Result<IrqSpec, ProbeError> {
     let node = origin.node;
     let interrupts = node.property("interrupts").ok_or(ProbeError::MissingResource)?;

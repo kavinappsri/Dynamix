@@ -1,4 +1,4 @@
-//! Physical memory manager
+//! Physical memory manager.
 
 use crate::util::error::impl_error;
 use crate::mem::addr::{FRAME_SHIFT, PhysAddr, PhysRange};
@@ -6,20 +6,20 @@ pub use crate::mem::addr::{FRAME_SIZE, PhysFrame};
 use crate::mem::mmu::{self, MmuError};
 use crate::util::sync::IrqSpinLock;
 
-/// Highest supported buddy order:
-/// biggest block is `FRAME_SIZE << MAX_ORDER`,  currently 16MB
+/// Highest supported buddy order.
+/// The largest block is `FRAME_SIZE << MAX_ORDER` (currently 16 MiB).
 pub const MAX_ORDER: usize = 12;
 
-/// Maximum number of caller-supplied reserved ranges [`init`] accepts
+/// Maximum number of caller-supplied reserved ranges [`init`] accepts.
 pub const MAX_RESERVED_RANGES: usize = 15;
 
-/// The frame starting at the raw address `addr`.
+/// Returns the frame at raw address `addr`.
 #[inline]
 fn frame_at(addr: usize) -> PhysFrame {
     PhysFrame::from_addr(PhysAddr::new(addr))
 }
 
-/// The raw start address of `frame`.
+/// Returns the raw start address of `frame`.
 #[inline]
 fn addr_of(frame: PhysFrame) -> usize {
     frame.addr().as_usize()
@@ -34,7 +34,7 @@ pub enum PmmError {
     /// No usable region had room for the PMM's metadata after excluding the
     /// reserved ranges.
     NoRoomForMetadata,
-    /// Every frame is in use (or no free block of the requested order exists).
+    /// Every frame is in use, or no free block of the requested order exists.
     OutOfMemory,
     /// [`init`] was given no usable memory at all.
     NoMemory,
@@ -67,7 +67,7 @@ impl From<MmuError> for PmmError {
     }
 }
 
-/// Per-frame bookkeeping
+/// State of a physical frame.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FrameState {
     Allocated,
@@ -105,8 +105,8 @@ impl Pmm {
     }
 
     fn push_free(&mut self, order: usize, frame: PhysFrame) {
-        // SAFETY: frame is identity-mapped RAM under our management, and we
-        // hold `&mut self` (i.e. the PMM lock), so no one else touches it.
+        // SAFETY: `frame` is identity-mapped RAM managed by the PMM. Exclusive
+        // access to `self` prevents concurrent PMM access.
         unsafe { core::ptr::write(Self::node_ptr(frame), self.free_lists[order]) };
         self.free_lists[order] = Some(frame);
         *self.state_mut(frame) = FrameState::Free(order as u8);
@@ -116,26 +116,26 @@ impl Pmm {
         }
     }
 
-    /// Removes and returns the head of `free_lists[order]`
+    /// Removes and returns the head of `free_lists[order]`.
     fn pop_free(&mut self, order: usize) -> Option<PhysFrame> {
         let head = self.free_lists[order]?;
-        // SAFETY: head is a frame we ourselves linked in `push_free`.
+        // SAFETY: `head` is a frame linked by `push_free`.
         let next = unsafe { core::ptr::read(Self::node_ptr(head)) };
         self.free_lists[order] = next;
         Some(head)
     }
 
-    /// Removes a specific frame from `free_lists[order]`
+    /// Removes `target` from `free_lists[order]`.
     fn remove_free(&mut self, order: usize, target: PhysFrame) -> bool {
         let mut cursor = self.free_lists[order];
         let mut prev: Option<PhysFrame> = None;
 
         while let Some(cur) = cursor {
-            // SAFETY: cur is a frame we linked ourselves.
+            // SAFETY: `cur` is a frame linked by this PMM.
             let next = unsafe { core::ptr::read(Self::node_ptr(cur)) };
             if cur == target {
                 match prev {
-                    // SAFETY: prev is a live free-list node we linked.
+                    // SAFETY: `prev` is a live free-list node linked by this PMM.
                     Some(p) => unsafe { core::ptr::write(Self::node_ptr(p), next) },
                     None => self.free_lists[order] = next,
                 }
@@ -156,7 +156,7 @@ impl Pmm {
     }
 
     fn alloc(&mut self, order: usize) -> Option<PhysFrame> {
-        // Find the smallest available order >= `order` with a free block.
+        // Find the smallest order at least `order` with a free block.
         let found_order = self.free_lists
             .iter()
             .enumerate()
@@ -166,8 +166,8 @@ impl Pmm {
         let found_order = found_order?;
         let block = self.pop_free(found_order)?;
 
-        // Split the block down to the requested order, pushing the unused
-        // upper halves back onto their respective free lists.
+        // Split the block to the requested order and return each unused upper
+        // half to its free list.
         let mut cur_order = found_order;
         let cur_frame = block;
         while cur_order > order {
@@ -187,7 +187,7 @@ impl Pmm {
         Some(cur_frame)
     }
 
-    /// Checks that `frame`/`order` is eligible to be freed
+    /// Checks whether `frame` can be freed at `order`.
     fn validate_free(&self, frame: PhysFrame, order: usize) -> Result<(), PmmError> {
         if order > MAX_ORDER {
             return Err(PmmError::OrderTooLarge);
@@ -208,8 +208,8 @@ impl Pmm {
         let mut cur_order = order;
         let mut cur_frame = frame;
 
-        // Coalesce with the buddy while it is free, itself at the same
-        // order, and merging still fits within the managed range.
+        // Merge with a free buddy of the same order while the combined block
+        // remains within the managed range.
         while cur_order < MAX_ORDER {
             let buddy = self.buddy_of(cur_frame, cur_order);
             if !self.in_range(buddy) {
@@ -224,7 +224,7 @@ impl Pmm {
             }
 
             self.remove_free(cur_order, buddy);
-            // The merged block's base is whichever of the two came first.
+            // The merged block starts at the lower of the two addresses.
             cur_frame = frame_at(addr_of(cur_frame).min(addr_of(buddy)));
             cur_order += 1;
         }
@@ -235,15 +235,14 @@ impl Pmm {
     }
 }
 
-// SAFETY: Pmm's only non-Sync-by-default field is the frame_state slice,
-// which is exclusively accessed through the IrqSpinLock below.
+// SAFETY: `frame_state` is the only field that is not `Sync` by default. The
+// initializing thread accesses it before publication; afterward, the
+// `IrqSpinLock` below protects all access.
 unsafe impl Send for Pmm {}
 
 static PMM: IrqSpinLock<Option<Pmm>> = IrqSpinLock::new(None);
 
-/// A frame-aligned `[start, end)` byte range excluded from the free pool --
-/// the kernel image, boot/device page tables, the firmware's tables, or the
-/// PMM's own metadata array.
+/// A frame-aligned `[start, end)` range excluded from the free pool
 #[derive(Clone, Copy)]
 struct Reserved {
     start: usize,
@@ -258,8 +257,8 @@ impl Reserved {
     }
 }
 
-/// Returns the first frame-aligned address at which `len` bytes fit inside one
-/// of `regions` without touching any of `reserved`.
+/// Returns the first frame-aligned address where `len` bytes fit in a region
+/// without overlapping any reserved range.
 fn find_metadata_area(regions: &[PhysRange], reserved: &[Reserved], len: usize) -> Option<usize> {
     for region in regions {
         let start = align_up(region.start().as_usize(), FRAME_SIZE);
@@ -279,8 +278,7 @@ fn find_metadata_area(regions: &[PhysRange], reserved: &[Reserved], len: usize) 
     None
 }
 
-/// Initializes the physical memory manager over the usable RAM `regions`
-/// (which may be several, with holes between them), excluding `reserved`.
+/// Initializes the PMM over usable RAM `regions`, excluding `reserved`.
 pub fn init(regions: &[PhysRange], reserved: &[PhysRange]) -> Result<(), PmmError> {
     let mut guard = PMM.lock();
     if guard.is_some() {
@@ -290,7 +288,7 @@ pub fn init(regions: &[PhysRange], reserved: &[PhysRange]) -> Result<(), PmmErro
         return Err(PmmError::TooManyReserveds);
     }
 
-    // Frame-aligned view of the usable regions and the span they cover.
+    // Frame-aligned view of the usable regions and their full span.
     let mut ram_base = usize::MAX;
     let mut ram_end = 0usize;
     let mut frames_total = 0usize;
@@ -309,7 +307,7 @@ pub fn init(regions: &[PhysRange], reserved: &[PhysRange]) -> Result<(), PmmErro
         return Err(PmmError::NoMemory);
     }
 
-    // Reserved ranges are rounded outwards to whole frames.
+    // Round reserved ranges outwards to whole frames.
     let mut all_reserved: [Reserved; MAX_RESERVED_RANGES + 1] =
         [Reserved { start: 0, end: 0 }; MAX_RESERVED_RANGES + 1];
     for (slot, r) in all_reserved.iter_mut().zip(reserved) {
@@ -317,7 +315,7 @@ pub fn init(regions: &[PhysRange], reserved: &[PhysRange]) -> Result<(), PmmErro
     }
     let reserved_count = reserved.len();
 
-    // One state entry per frame of the whole span (holes included).
+    // Store one state entry per frame in the full span, including holes.
     let span_frames = (ram_end - ram_base) / FRAME_SIZE;
     let meta_len = align_up(span_frames * core::mem::size_of::<FrameState>(), FRAME_SIZE);
     let meta_start = find_metadata_area(regions, &all_reserved[..reserved_count], meta_len)
@@ -325,9 +323,8 @@ pub fn init(regions: &[PhysRange], reserved: &[PhysRange]) -> Result<(), PmmErro
     all_reserved[reserved_count] = Reserved { start: meta_start, end: meta_start + meta_len };
     let all_reserved = &all_reserved[..=reserved_count];
 
-    // SAFETY: [meta_start, meta_start + meta_len) lies inside a region that was
-    // just identity-mapped, clear of every reserved range, and nobody else
-    // references it at this point in boot.
+    // SAFETY: this range lies inside a region mapped above and overlaps no
+    // reserved range. No other code references it at this point in boot.
     let frame_state: &'static mut [FrameState] = unsafe {
         let ptr = meta_start as *mut FrameState;
         for i in 0..span_frames {
@@ -357,15 +354,15 @@ pub fn init(regions: &[PhysRange], reserved: &[PhysRange]) -> Result<(), PmmErro
     Ok(())
 }
 
-/// Walks `[start, end)`, inserting every maximal aligned power-of-two-sized
-/// free run into the buddy free lists, skipping bytes covered by any range in
-/// `reserved`. Block alignment is relative to the PMM's base address.
+/// Adds maximal aligned power-of-two free blocks from `[start, end)` to the
+/// buddy free lists, skipping reserved ranges. Alignment is relative to the
+/// PMM's base address.
 fn free_unreserved_ranges(pmm: &mut Pmm, start: usize, end: usize, reserved: &[Reserved]) {
     let ram_base = pmm.base_addr;
     let mut cursor = start;
     while cursor < end {
-        // Find how far the current free run extends before hitting a
-        // reserved range (or the end of the region).
+        // Find the end of this free run, stopping at a reserved range or the
+        // end of the region.
         let mut run_end = end;
         let mut in_reserved = false;
         for r in reserved {
@@ -407,7 +404,7 @@ fn free_unreserved_ranges(pmm: &mut Pmm, start: usize, end: usize, reserved: &[R
     }
 }
 
-/// Allocates `2^order` contiguous, [`FRAME_SIZE`]-aligned frames.
+/// Allocates `2^order` contiguous [`FRAME_SIZE`]-aligned frames.
 pub fn alloc_frames(order: usize) -> Result<PhysFrame, PmmError> {
     if order > MAX_ORDER {
         return Err(PmmError::OrderTooLarge);
@@ -417,44 +414,41 @@ pub fn alloc_frames(order: usize) -> Result<PhysFrame, PmmError> {
     pmm.alloc(order).ok_or(PmmError::OutOfMemory)
 }
 
-/// Allocates a single [`FRAME_SIZE`] frame. Convenience for `alloc_frames(0)`.
+/// Allocates one [`FRAME_SIZE`] frame. Convenience wrapper for `alloc_frames(0)`.
 pub fn alloc_frame() -> Result<PhysFrame, PmmError> {
     alloc_frames(0)
 }
 
-/// Frees a block of `2^order` frames previously returned by
-/// [`alloc_frames`] with the same `order`.
+/// Frees a `2^order`-frame block returned by [`alloc_frames`] with the same
+/// `order`.
 pub fn free_frames(frame: PhysFrame, order: usize) -> Result<(), PmmError> {
-    // One lock for the whole operation, so the frame cannot be freed or
-    // reallocated by someone else between validating it and releasing it.
-    // (The MMU's own lock is separate and never calls back into the PMM.)
+    // Hold one lock for the whole operation. The MMU lock is separate and
+    // never calls back into the PMM.
     let mut guard = PMM.lock();
     let pmm = guard.as_mut().ok_or(PmmError::NotReady)?;
     pmm.validate_free(frame, order)?;
 
-    // A caller may have remapped the block (e.g. non-cacheable for DMA); hand
-    // it back as ordinary memory.
+    // restore ordinary memory before freeing the block
     let block = PhysRange::new(frame.addr(), FRAME_SIZE << order);
     mmu::remap_normal(block).map_err(PmmError::MappingFailed)?;
 
     pmm.free(frame, order)
 }
 
-/// Frees a single frame previously returned by [`alloc_frame`].
+/// Frees one frame returned by [`alloc_frame`].
 pub fn free_frame(frame: PhysFrame) -> Result<(), PmmError> {
     free_frames(frame, 0)
 }
 
-/// A snapshot of the manager's bookkeeping, for diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PmmStats {
     /// Frames currently free.
     pub frames_free: usize,
-    /// Frames the manager owns in total.
+    /// Total frames managed.
     pub frames_total: usize,
 }
 
-/// The manager's current [`PmmStats`].
+/// Returns the manager's current [`PmmStats`].
 pub fn stats() -> Result<PmmStats, PmmError> {
     let guard = PMM.lock();
     let pmm = guard.as_ref().ok_or(PmmError::NotReady)?;

@@ -18,8 +18,7 @@ pub fn hlt_frvr() -> ! {
 #[derive(Clone, Copy, Debug)]
 pub struct IrqState(usize);
 
-/// Masks interrupts on the current core and returns what the state was
-/// before.
+/// Masks interrupts and returns their previous state.
 #[inline]
 pub fn irq_save() -> IrqState {
     let cpsr: usize;
@@ -72,8 +71,7 @@ pub fn wait_for_interrupt() {
     unsafe { asm!("wfi", options(nomem, nostack)) };
 }
 
-/// Makes `base` this core's per-CPU block (kept in `TPIDRPRW`, the register
-/// only privileged code can access).
+/// Sets this core's per-CPU block in `TPIDRPRW`.
 ///
 /// # Safety
 /// `base` must stay valid for as long as this core runs, and nothing else may
@@ -85,7 +83,7 @@ pub unsafe fn set_percpu_base(base: usize) {
 
 /// The value passed to [`set_percpu_base`] on this core.
 ///
-/// Not `pure`: a context switch can move the caller to another core.
+/// Not pure: a context switch may move the caller to another core.
 #[inline]
 pub fn percpu_base() -> usize {
     let base: usize;

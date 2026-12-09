@@ -1,4 +1,4 @@
-//! x86_64 exception handling: the IDT, entry stubs and the fatal-fault reporter.
+//! x86_64 exception and interrupt handling.
 
 use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
@@ -129,7 +129,7 @@ const NAMES: [&str; 32] = [
     "reserved (31)",
 ];
 
-/// Installs the kernel GDT/TSS and the IDT. Call once, panic, with interrupts masked.
+/// Installs the GDT, TSS, and IDT once with interrupts masked.
 pub fn init() {
     // SAFETY: single core, interrupts masked, higher-half code. The stub table
     // holds relocated (higher-half) addresses by the time we run.
@@ -183,8 +183,8 @@ impl fmt::Display for Cause<'_> {
                 if e & 16 != 0 { ", instruction fetch" } else { "" },
                 e,
             ),
-            // Faults that report a selector: bit 0 external, bits 1-2 which
-            // table, the rest the index. Zero means "not segment related".
+            // Selector error: bit 0 is external, bits 1-2 select the table,
+            // and the remaining bits give the index. Zero is not segment-related.
             10..=13 if e != 0 => write!(
                 f,
                 "error code {:#x}: {} index {}{}",
@@ -198,14 +198,14 @@ impl fmt::Display for Cause<'_> {
                 if e & 1 != 0 { " (external event)" } else { "" },
             ),
             8 => write!(f, "a fault occurred while delivering another one (often a stack overflow), error code {:#x}", e),
-            // Only these vectors push an error code; for the rest the field is just 0. 8 | 10..=14  handled above
+            // These vectors push error codes; vector 8 and 10..=14 were handled above.
             17 | 21 | 29 | 30 => write!(f, "error code {:#x}", e),
             _ => write!(f, "no error code"),
         }
     }
 }
 
-/// The register dump, laid out like the other architectures' (three per row).
+/// Register dump, with three values per row.
 struct Registers<'a>(&'a ExceptionContext);
 
 impl fmt::Display for Registers<'_> {
@@ -222,7 +222,7 @@ impl fmt::Display for Registers<'_> {
     }
 }
 
-/// Called by `isr_common` for every vector. Returns for #BP and for external interrupts.
+/// Reports CPU exceptions, prints breakpoints, and forwards external interrupts.
 #[unsafe(no_mangle)]
 pub extern "efiapi" fn x86_exception_handler(ctx: &mut ExceptionContext) {
     if ctx.vector >= FIRST_EXTERNAL_VECTOR {

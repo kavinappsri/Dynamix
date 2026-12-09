@@ -1,4 +1,4 @@
-//! The MADT
+//! ACPI Multiple APIC Description Table (MADT).
 
 use core::mem::size_of;
 
@@ -7,8 +7,7 @@ use acpica_sys as sys;
 use super::AcpiError;
 use super::table::{Pod, Table, TableKind, read_pod};
 
-// Every struct below is integers only
-// SAFETY (all): plain-old-data C structs.
+// SAFETY: these C structs contain only integers.
 unsafe impl Pod for sys::ACPI_TABLE_MADT {}
 unsafe impl Pod for sys::ACPI_SUBTABLE_HEADER {}
 unsafe impl Pod for sys::ACPI_MADT_LOCAL_APIC {}
@@ -29,8 +28,7 @@ impl TableKind for MadtKind {
 /// MADT flag: the machine also has the legacy 8259 PICs.
 const MADT_PCAT_COMPAT: u32 = 1 << 0;
 
-/// The MADT. Holds the table (and gives it back on drop), so keep it only as
-/// long as you are reading it.
+/// Parsed MADT. The table is released when this value is dropped.
 pub struct Madt {
     table: Table<MadtKind>,
     local_apic_address: u32,
@@ -38,26 +36,24 @@ pub struct Madt {
 }
 
 impl Madt {
-    /// Finds and verifies the MADT.
+    /// Finds and validates the MADT.
     pub fn get() -> Result<Self, AcpiError> {
         let table = Table::<MadtKind>::get(1)?;
         let fixed: sys::ACPI_TABLE_MADT = read_pod(table.bytes(), 0).ok_or(AcpiError::BadParameter)?;
         Ok(Self { local_apic_address: fixed.Address, flags: fixed.Flags, table })
     }
 
-    /// Physical address of the local APICs, as firmware says (the
-    /// [`MadtEntry::LocalApicAddressOverride`] entry can replace it).
+    /// Firmware's local APIC address, before any address override entry.
     pub fn local_apic_address(&self) -> u32 {
         self.local_apic_address
     }
 
-    /// Whether the machine also has dual 8259 PICs that must be masked off.
+    /// Whether the MADT reports legacy 8259 PICs.
     pub fn has_legacy_pics(&self) -> bool {
         self.flags & MADT_PCAT_COMPAT != 0
     }
 
-    /// Every entry after the fixed part, in table order. A damaged entry
-    /// (zero length, running past the table) ends the walk.
+    /// Entries after the fixed part, in table order. Stops at a malformed entry.
     pub fn entries(&self) -> MadtEntries<'_> {
         MadtEntries { bytes: self.table.bytes(), offset: size_of::<sys::ACPI_TABLE_MADT>() }
     }
@@ -65,7 +61,6 @@ impl Madt {
 
 /// One MADT entry, copied out of the table.
 ///
-/// More entries will be made in the enum as they are needed
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MadtEntry {
@@ -73,19 +68,17 @@ pub enum MadtEntry {
     LocalApic { processor_id: u8, apic_id: u8, flags: u32 },
     /// An I/O APIC and the first interrupt (GSI) it serves.
     IoApic { id: u8, address: u32, gsi_base: u32 },
-    /// "ISA line `source_irq` on `bus` really arrives on `gsi`, wired like `flags`."
-    /// `flags` bits 0..2 are the polarity, 2..4 the trigger mode (MPS INTI flags).
+    /// Interrupt override; `flags` encode polarity and trigger mode.
     InterruptOverride { bus: u8, source_irq: u8, gsi: u32, flags: u16 },
     /// A non-maskable interrupt wired to an I/O APIC pin.
     NmiSource { flags: u16, gsi: u32 },
-    /// A non-maskable interrupt wired to a local APIC's LINT pin
-    /// (`processor_id` 0xFF means all of them).
+    /// NMI on a local APIC LINT pin (`processor_id` 0xFF means all CPUs).
     LocalApicNmi { processor_id: u8, flags: u16, lint: u8 },
     /// A 64-bit address for the local APICs.
     LocalApicAddressOverride { address: u64 },
     /// A CPU whose APIC id does not fit in a byte.
     LocalX2Apic { apic_id: u32, flags: u32, uid: u32 },
-    /// Like [`LocalApicNmi`](MadtEntry::LocalApicNmi) for x2APIC ids (`uid` 0xFFFF_FFFF means all).
+    /// Like [`LocalApicNmi`](MadtEntry::LocalApicNmi), for x2APIC IDs.
     LocalX2ApicNmi { flags: u16, uid: u32, lint: u8 },
     /// Anything else (or an entry too short for its kind).
     Unknown { kind: u8, length: u8 },
@@ -137,14 +130,13 @@ impl Iterator for MadtEntries<'_> {
         let end = self.offset.checked_add(length);
         match end {
             Some(end) if length >= size_of::<sys::ACPI_SUBTABLE_HEADER>() && end <= self.bytes.len() => {
-                // Hand the parser only this entry's bytes, so a short entry
-                // cannot read into its neighbour.
+                // Bound parsing to this entry so short entries cannot reach the next.
                 let body = &self.bytes[self.offset..end];
                 self.offset = end;
                 Some(MadtEntry::parse(header.Type, header.Length, body))
             }
             _ => {
-                // Damaged entry: nothing after it can be trusted.
+                // Stop at the damaged entry.
                 self.offset = self.bytes.len();
                 None
             }

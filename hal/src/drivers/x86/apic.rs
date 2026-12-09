@@ -1,15 +1,7 @@
-//! x86_64 interrupt controller: the local APIC and the I/O APIC(s).
+//! x86_64 local and I/O APIC interrupt controller.
 //!
-//! # Not done yet
-//!
-//! * Routing is to the boot core only ([`set_affinity`] is unsupported): doing
-//!   it properly needs the MADT processor list mapped to logical CPU ids.
-//! * No MSI/MSI-X, no NMI wiring. The LAPIC timer is exposed as one fixed local
-//!   interrupt line ([`LOCAL_TIMER_IRQ`]) for the timer service; it is only
-//!   driven on the boot core, and TSC-deadline mode is not used.
-//! * The IMCR (for machines that gate the APIC behind it) is not touched.
-//!
-//! [`set_affinity`]: InterruptController::set_affinity
+//! Limitations: routes only to the boot core; no MSI/MSI-X, NMI wiring, IMCR,
+//! or TSC-deadline mode. The local timer runs only on the boot core.
 
 use core::arch::asm;
 
@@ -33,7 +25,7 @@ const MAX_IOAPICS: usize = 8;
 const GSI_COUNT: u32 = 256;
 const SOFTWARE_IRQ_BASE: u32 = GSI_COUNT;
 const SOFTWARE_IRQ_COUNT: u32 = 16;
-/// Interrupt lines that belong to one core's local APIC rather than to an I/O APIC pin.
+/// Local APIC interrupt lines, not I/O APIC pins.
 const LOCAL_IRQ_BASE: u32 = SOFTWARE_IRQ_BASE + SOFTWARE_IRQ_COUNT;
 const LOCAL_IRQ_COUNT: u32 = 1;
 const IRQ_COUNT: u32 = LOCAL_IRQ_BASE + LOCAL_IRQ_COUNT;
@@ -53,7 +45,7 @@ const MSR_APIC_BASE: u32 = 0x1B;
 const APIC_BASE_X2APIC: u64 = 1 << 10;
 const APIC_BASE_ENABLE: u64 = 1 << 11;
 
-// Local APIC registers (xAPIC MMIO offsets; x2APIC MSR = 0x800 + offset / 16).
+// Local APIC register offsets; x2APIC MSRs use `0x800 + offset / 16`.
 const LAPIC_ID: usize = 0x20;
 const LAPIC_TPR: usize = 0x80;
 const LAPIC_EOI: usize = 0xB0;
@@ -64,7 +56,7 @@ const LAPIC_TIMER_INITIAL: usize = 0x380;
 const LAPIC_TIMER_CURRENT: usize = 0x390;
 const LAPIC_TIMER_DIVIDE: usize = 0x3E0;
 const LVT_MASKED: u32 = 1 << 16;
-/// Divide configuration value for "divide by 16" (one-shot mode is LVT bits 17-18 = 0).
+/// Divide-by-16 configuration; LVT timer mode bits select one-shot mode.
 const TIMER_DIVIDE_BY_16: u32 = 0b0011;
 const LAPIC_SVR_ENABLE: u32 = 1 << 8;
 const MSR_X2APIC_SELF_IPI: u32 = 0x83F;
@@ -132,9 +124,9 @@ impl Lapic {
         match self {
             Lapic::X2apic => wrmsr(MSR_X2APIC_SELF_IPI, vector as u64),
             Lapic::Xapic(_) => {
-                // Fixed delivery, level assert, destination shorthand "self".
+                // Fixed delivery to this core.
                 self.write(LAPIC_ICR_LOW, vector as u32 | (1 << 14) | (0b01 << 18));
-                // Delivery status: wait for the APIC to take it.
+                // Wait for delivery to complete.
                 while self.read(LAPIC_ICR_LOW) & (1 << 12) != 0 {
                     core::hint::spin_loop();
                 }
@@ -151,7 +143,7 @@ struct IoApic {
 }
 
 impl IoApic {
-    // Index/data are a two-step access: callers hold the APIC lock.
+    // Caller holds the APIC lock across the index/data access.
     fn read(&self, reg: u32) -> u32 {
         self.mmio.write32(IOREGSEL, reg);
         self.mmio.read32(IOWIN)
@@ -167,7 +159,7 @@ impl IoApic {
     }
 }
 
-/// How firmware wired one legacy ISA line.
+/// Trigger and polarity for one ISA line, including MADT overrides.
 #[derive(Clone, Copy)]
 struct IsaLine {
     gsi: u32,
@@ -198,13 +190,13 @@ impl Dynamic {
     }
 }
 
-/// The LAPIC + I/O APIC controller.
+/// Local and I/O APIC controller.
 pub struct Apic {
     lapic: Lapic,
     ioapics: [Option<IoApic>; MAX_IOAPICS],
     isa: [IsaLine; 16],
     boot_apic_id: u32,
-    /// Vector bookkeeping, and the lock that serialises I/O APIC register access.
+    /// Vector bookkeeping and serialized I/O APIC access.
     dynamic: IrqSpinLock<Dynamic>,
 }
 
@@ -239,7 +231,7 @@ impl InterruptController for Apic {
 
     fn enable(&self, irq: Irq) -> Result<(), IrqError> {
         if irq.0 >= SOFTWARE_IRQ_BASE {
-            // Software lines have no mask.
+            // Software interrupts cannot be masked here.
             return if irq.0 < IRQ_COUNT { Ok(()) } else { Err(IrqError::OutOfRange) };
         }
         let (io, pin) = self.ioapic_for(irq.0).ok_or(IrqError::OutOfRange)?;
@@ -248,7 +240,7 @@ impl InterruptController for Apic {
 
         let reg = IOAPIC_REDIR_BASE + 2 * pin;
         let keep = io.read(reg) & (REDIR_POLARITY_LOW | REDIR_TRIGGER_LEVEL);
-        // Fixed delivery, physical destination: the boot core.
+        // Route fixed-delivery interrupts to the boot core.
         io.write(reg + 1, self.boot_apic_id << 24);
         io.write(reg, keep | vector as u32);
         Ok(())
@@ -289,7 +281,7 @@ impl InterruptController for Apic {
             SOFTWARE_IRQ_BASE + (vector - FIRST_SOFTWARE_VECTOR) as u32
         } else {
             match self.dynamic.lock().vector_to_irq[vector as usize] {
-                // A vector nobody assigned: still reported, so it gets its EOI.
+                // Report unassigned vectors so they still receive an EOI.
                 NO_IRQ => NO_IRQ as u32,
                 irq => irq as u32,
             }
@@ -298,7 +290,7 @@ impl InterruptController for Apic {
     }
 
     fn end_of_interrupt(&self, _claim: Claim) {
-        // For level-triggered lines the LAPIC EOI also reaches the I/O APIC.
+        // LAPIC EOI also reaches the I/O APIC for level-triggered lines.
         self.lapic.eoi();
     }
 
@@ -320,16 +312,12 @@ impl InterruptController for Apic {
     }
 }
 
-// -------------------------------- Local timer --------------------------------
-
-/// Starts a one-shot countdown of `initial` ticks. `masked` counts without
-/// raising the interrupt (for calibration). Does nothing before [`init`].
+/// Starts a one-shot countdown; `masked` suppresses its interrupt for calibration.
 pub fn lapic_timer_program(initial: u32, masked: bool) {
     let Some(apic) = APIC.get() else { return };
     let lapic = apic.lapic;
     lapic.write(LAPIC_TIMER_DIVIDE, TIMER_DIVIDE_BY_16);
     lapic.write(LAPIC_LVT_TIMER, LOCAL_TIMER_VECTOR as u32 | if masked { LVT_MASKED } else { 0 });
-    // Writing the initial count is what starts the countdown.
     lapic.write(LAPIC_TIMER_INITIAL, initial);
 }
 
@@ -341,13 +329,12 @@ pub fn lapic_timer_stop() {
     lapic.write(LAPIC_TIMER_INITIAL, 0);
 }
 
-/// Ticks left in the countdown.
+/// Returns the ticks left in the countdown.
 pub fn lapic_timer_remaining() -> u32 {
     APIC.get().map_or(0, |apic| apic.lapic.read(LAPIC_TIMER_CURRENT))
 }
 
-/// Parks the legacy 8259 PICs: remapped clear of the CPU exception vectors,
-/// then fully masked, so a stray legacy interrupt cannot look like a fault.
+/// Remaps and masks the legacy 8259 PICs.
 fn disable_legacy_pic() {
     // SAFETY: standard 8259 initialisation sequence on the PC's fixed ports.
     unsafe {
@@ -379,8 +366,7 @@ fn cpu_has_apic() -> bool {
     leaf.edx & (1 << 9) != 0
 }
 
-/// Finds the APICs through the ACPI MADT, parks the legacy PIC, masks every
-/// I/O APIC pin (their windows come from `dev`), and returns the controller.
+/// Initializes the APICs from the MADT and masks every I/O APIC pin.
 fn init(dev: &Device) -> Result<&'static dyn InterruptController, IrqError> {
     if !cpu_has_apic() {
         return Err(IrqError::NoController);
@@ -419,7 +405,7 @@ fn init(dev: &Device) -> Result<&'static dyn InterruptController, IrqError> {
 
     disable_legacy_pic();
 
-    // The local APIC, in the mode firmware left it in.
+    // Use the local APIC mode configured by firmware.
     let base_msr = rdmsr(MSR_APIC_BASE);
     let lapic = if base_msr & APIC_BASE_X2APIC != 0 {
         Lapic::X2apic
@@ -433,13 +419,12 @@ fn init(dev: &Device) -> Result<&'static dyn InterruptController, IrqError> {
     let mut ioapics = [None::<IoApic>; MAX_IOAPICS];
     for (slot, found) in ioapics.iter_mut().zip(io_found.iter()) {
         let Some((address, gsi_base)) = *found else { continue };
-        // The device lists the window of every I/O APIC the MADT does.
+        // Map the I/O APIC window listed by the device.
         let mmio = dev.mem_at(address as usize).map_err(|_| IrqError::InitFailed)?.mmio();
         let mut io = IoApic { mmio, gsi_base, entries: 0 };
         io.entries = ((io.read(IOAPIC_VER) >> 16) & 0xFF) + 1;
 
-        // Every pin masked, with the trigger mode firmware says it needs:
-        // ISA lines as wired (after overrides), everything else PCI-style.
+        // Mask every pin; preserve ISA overrides and use PCI defaults elsewhere.
         for pin in 0..io.entries {
             let gsi = gsi_base + pin;
             let (trigger, polarity) = isa
@@ -468,9 +453,7 @@ fn init(dev: &Device) -> Result<&'static dyn InterruptController, IrqError> {
     Ok(apic)
 }
 
-/// The APICs are described by the MADT, so that table is the device. One
-/// driver covers what lives in them: the interrupt controllers, and the
-/// local APIC's timer.
+/// Registers the APIC interrupt controller and local APIC timer.
 fn probe(dev: &'static Device) -> Result<(), ProbeError> {
     let controller = init(dev).map_err(|error| match error {
         IrqError::NoController => ProbeError::NotPresent,

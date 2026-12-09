@@ -1,5 +1,4 @@
-//! The one-shot timer that raises an interrupt when the free-running clock
-//! reaches a deadline.
+//! One-shot timer for a free-running clock.
 
 use alloc::boxed::Box;
 
@@ -10,13 +9,11 @@ use crate::util::registry::{Class, Entry, Iter};
 static EVENT_TIMERS: Class<dyn EventTimer> = Class::new();
 
 pub trait EventTimer: Sync {
-    /// Prepares the timer, left disarmed, and returns the interrupt it raises.
-    /// Called by [`crate::runtime::timer::init`], once interrupts work.
-    /// `None` if the timer turns out not to count.
+    /// Initializes disarmed and returns its interrupt, or `None` if unavailable.
+    /// Called by [`crate::runtime::timer::init`] after interrupts are ready.
     fn init(&self) -> Option<Irq>;
 
-    /// Fires the interrupt when the clock (`now_ns`) reaches `deadline_ns`,
-    /// replacing any earlier setting. A deadline in the past fires right away.
+    /// Replaces the current deadline; a past deadline fires immediately.
     fn arm(&self, deadline_ns: u64);
 
     /// Stops the timer and clears its interrupt.

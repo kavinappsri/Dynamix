@@ -1,4 +1,4 @@
-//! The architecture backends
+//! Architecture-specific backends.
 //!
 //! | module        | what                                                          |
 //! |---------------|---------------------------------------------------------------|
@@ -9,8 +9,7 @@
 //! | [`exceptions`]| installs the exception vectors / IDT                         |
 //! | [`fault`]     | the parts of fault reporting that depend on the CPU           |
 //!
-//! Facilities that only some architectures have are exported there (e.x. `smccc` on ARM
-//! and `port` on x86)
+//! Architecture-specific facilities remain in their backend modules.
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;

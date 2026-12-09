@@ -1,4 +1,6 @@
-//! Kernel boot-logo presentation policy.
+//! kernel boot-logo
+//!
+//! Probably going to be deprecated soon
 
 use core::mem::size_of;
 use hal::device::class::framebuffer::{Framebuffer, FramebufferError};
@@ -11,7 +13,6 @@ struct AlignedPixels([u8; WIDTH * HEIGHT * size_of::<u32>()]);
 
 static PIXELS: AlignedPixels = AlignedPixels(*include_bytes!("logo.bin"));
 
-/// Draws the embedded logo at the center of any HAL framebuffer.
 pub fn draw_centered(framebuffer: &dyn Framebuffer) -> Result<(), FramebufferError> {
     let (screen_width, screen_height) = framebuffer.dimensions();
     let x = screen_width

@@ -1,4 +1,4 @@
-//! The Arm SMC Calling Convention:.
+//! Arm SMC Calling Convention (SMCCC).
 
 use core::arch::asm;
 

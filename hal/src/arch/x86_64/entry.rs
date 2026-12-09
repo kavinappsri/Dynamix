@@ -1,7 +1,4 @@
-//! `efi_main`: the first Rust code to run, called by firmware.
-//!
-//! Discovers what the kernel needs (framebuffer, ACPI, memory map), leaves
-//! Boot Services, and hands over to [`super::handoff`].
+//! UEFI entry point: gathers boot information, exits Boot Services, and hands off to the kernel.
 
 use core::fmt::Write;
 
@@ -19,10 +16,10 @@ use super::handoff;
 /// Color used to prove the GOP framebuffer works before the kernel runs.
 const GOP_SANITY_COLOR: u32 = 0x00_1E_90_FF;
 
-/// Entry point
+/// UEFI entry point.
 ///
 /// # Safety
-/// Firmware gives us a valid ptr to EfiSystemTable, and will live until Boot Services exit
+/// `system_table` must be the valid table supplied by firmware and remain valid until Boot Services exit.
 #[unsafe(no_mangle)]
 pub unsafe extern "efiapi" fn efi_main(image_handle: EfiHandle, system_table: *mut EfiSystemTable) -> EfiStatus {
     // SAFETY: firmware hands `efi_main` a valid system table.

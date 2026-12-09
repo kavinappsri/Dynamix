@@ -1,4 +1,4 @@
-//! Device resources: what firmware's `_CRS` says a device uses.
+//! Device resources reported by `_CRS`.
 
 use alloc::vec::Vec;
 use core::ffi::c_void;
@@ -12,7 +12,7 @@ use super::raw::check;
 use super::AcpiError;
 use crate::device::class::interrupt_controller::{Polarity, Trigger};
 
-/// What an address-space descriptor ([`Resource::Address`]) describes.
+/// Address space named by a [`Resource::Address`] descriptor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddressSpace {
     Memory,
@@ -25,18 +25,15 @@ pub enum AddressSpace {
 /// One entry of a `_CRS`, decoded into plain values.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Resource {
-    /// I/O ports `min..=max` (the device may be placed anywhere in that
-    /// window, `alignment` apart), `length` ports long.
+    /// I/O port window `min..=max`, with `alignment` and `length`.
     Io { min: u16, max: u16, alignment: u8, length: u8 },
     /// `length` I/O ports at exactly `base`.
     FixedIo { base: u16, length: u8 },
-    /// A memory window (24-bit, 32-bit and fixed 32-bit descriptors alike);
-    /// `min == max` when the placement is fixed.
+    /// Memory window; `min == max` when fixed.
     Memory { min: u64, max: u64, length: u64, writable: bool },
-    /// A 16/32/64-bit address-space descriptor (bridges and the like).
+    /// 16-, 32-, or 64-bit address-space descriptor.
     Address { space: AddressSpace, produces: bool, min: u64, max: u64, length: u64, translation: u64 },
-    /// Interrupt lines (GSIs). Covers both the legacy `IRQ` and the
-    /// `Interrupt` descriptors.
+    /// Interrupt lines (GSIs), from `IRQ` or `Interrupt` descriptors.
     Irq { lines: Vec<u32>, trigger: Trigger, polarity: Polarity, shared: bool },
     /// DMA channels.
     Dma { channels: Vec<u8> },
@@ -45,10 +42,7 @@ pub enum Resource {
 }
 
 impl Device {
-    /// The device's current resources, from `_CRS`.
-    ///
-    /// Runs AML, so it can fail on bad firmware; `NotFound` means the device
-    /// has no `_CRS`.
+    /// Reads the device's current resources from `_CRS`.
     pub fn resources(&self) -> Result<Vec<Resource>, AcpiError> {
         let mut found: Vec<Resource> = Vec::new();
         // SAFETY: valid handle; "_CRS" is NUL-terminated; the callback only
@@ -65,7 +59,7 @@ impl Device {
     }
 }
 
-/// `AcpiWalkResources` callback: decodes each descriptor onto the context `Vec`.
+/// Decodes resources returned by `AcpiWalkResources`.
 unsafe extern "C" fn collect_resource(resource: *mut sys::ACPI_RESOURCE, context: *mut c_void) -> sys::ACPI_STATUS {
     // SAFETY: `context` is the `&mut Vec<Resource>` from `resources`.
     let found = unsafe { &mut *context.cast::<Vec<Resource>>() };
@@ -79,7 +73,7 @@ unsafe extern "C" fn collect_resource(resource: *mut sys::ACPI_RESOURCE, context
     sys::AE_OK
 }
 
-/// Copies a `T` out of the descriptor's data
+/// Reads a `T` from descriptor data.
 ///
 /// # Safety
 /// `data` must point at a `T`-sized, integer-only descriptor body.
@@ -89,17 +83,17 @@ unsafe fn field<T>(data: *const u8) -> T {
 }
 
 fn trigger(raw: u8) -> Trigger {
-    // ACPI_LEVEL_SENSITIVE = 0, ACPI_EDGE_SENSITIVE = 1.
+    // ACPI_LEVEL_SENSITIVE = 0; ACPI_EDGE_SENSITIVE = 1.
     if raw == 1 { Trigger::Edge } else { Trigger::Level }
 }
 
 fn polarity(raw: u8) -> Polarity {
-    // ACPI_ACTIVE_HIGH = 0, ACPI_ACTIVE_LOW = 1, ACPI_ACTIVE_BOTH = 2.
+    // ACPI_ACTIVE_HIGH = 0; ACPI_ACTIVE_LOW = 1; ACPI_ACTIVE_BOTH = 2.
     if raw == 1 { Polarity::ActiveLow } else { Polarity::ActiveHigh }
 }
 
 fn address_space(raw: u8) -> AddressSpace {
-    // ACPI_MEMORY_RANGE = 0, ACPI_IO_RANGE = 1, ACPI_BUS_NUMBER_RANGE = 2.
+    // ACPI_MEMORY_RANGE = 0; ACPI_IO_RANGE = 1; ACPI_BUS_NUMBER_RANGE = 2.
     match raw {
         0 => AddressSpace::Memory,
         1 => AddressSpace::Io,

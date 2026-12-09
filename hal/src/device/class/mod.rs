@@ -1,5 +1,4 @@
-//! Device classes: the traits drivers implement and the registries of the
-//! drivers bound for each class.
+//! Device-class traits and registries.
 
 pub mod event_timer;
 pub mod framebuffer;

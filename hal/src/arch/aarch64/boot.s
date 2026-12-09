@@ -2,33 +2,33 @@
 .global _start
 
 _start:
-    /* ARM64 Boot Header */
-    b _execution_entry    /* 0x00: Branch instruction over header */
+    /* ARM64 boot header. */
+    b _execution_entry    /* 0x00: branch over header */
     .word 0               /* 0x04: Reserved */
-    .quad 0               /* 0x08: text_offset (0 = 2MB aligned) */
-    .quad _image_size     /* 0x10: Image size (computed by linker script) */
-    .quad 0x2             /* 0x18: Flags (0x2 = Little Endian, 4KB page size) */
+    .quad 0               /* 0x08: text_offset */
+    .quad _image_size     /* 0x10: image size */
+    .quad 0x2             /* 0x18: little-endian, 4 KiB pages */
     .quad 0               /* 0x20: Reserved */
     .quad 0               /* 0x28: Reserved */
     .quad 0               /* 0x30: Reserved */
-    .ascii "ARM\x64"      /* 0x38: Magic string (0x644d5241) */
+    .ascii "ARM\x64"      /* 0x38: magic */
     .word 0               /* 0x3C: Reserved (PE header offset if EFI) */
 
 _execution_entry:
-    /* Save dtb pointer in x19 from x0 */
+    /* Preserve the DTB pointer. */
     mov x19, x0
 
-    /* Get the physical adress of _start */
+    /* Get the physical address of _start. */
     adrp x20, _start
     add x20, x20, #:lo12:_start
 
-    /* Get _kernel_vma_start */
+    /* Get _kernel_vma_start. */
     movz x21, #:abs_g3:_kernel_vma_start
     movk x21, #:abs_g2_nc:_kernel_vma_start
     movk x21, #:abs_g1_nc:_kernel_vma_start
     movk x21, #:abs_g0_nc:_kernel_vma_start
 
-    /* Get physical address of .boottables */
+    /* Get the physical address of .boottables. */
     movz x22, #:abs_g3:_boottables_start
     movk x22, #:abs_g2_nc:_boottables_start
     movk x22, #:abs_g1_nc:_boottables_start
@@ -37,10 +37,10 @@ _execution_entry:
     sub x22, x22, x21
     add x22, x22, x20
 
-    /* Zero all 4 boot table pages */
+    /* Clear the four boot-table pages. */
     mov x0, x22
     mov x1, #(4 * 4096)
-    add x1, x0, x1                   /* x0 now has end address for zero loop */
+    add x1, x0, x1                   /* end address */
 
 _zero_boottables:
     cmp  x0, x1
@@ -54,25 +54,21 @@ _zero_boottables_done:
     movk x23, #:abs_g1_nc:_stack_top
     movk x23, #:abs_g0_nc:_stack_top
 
-    /* Set sp to .stack */
+    /* Set the stack pointer. */
     sub x23, x23, x21
     add x23, x23, x20
     mov sp, x23
 
-    /* Table layout within the 4-page .boottables region
-    x22 + 0*4096 : TTBR0 L1 (identity)
-    x22 + 1*4096 : TTBR0 L2 (identity)
-    x22 + 2*4096 : TTBR1 L1 (higher-half)
-    x22 + 3*4096 : TTBR1 L2 (higher-half)*/
+    /* .boottables layout: TTBR0 L1/L2, then TTBR1 L1/L2. */
     mov x24, x22                  /* x24 = TTBR0 L1 base */
     add x25, x22, #4096           /* x25 = TTBR0 L2 base */
     add x26, x22, #8192           /* x26 = TTBR1 L1 base */
     add x27, x22, #12288          /* x27 = TTBR1 L2 base */
 
-    /* L2 Block descriptot for normal ram */
+    /* L2 block descriptor for normal RAM. */
     mov x0, #0x701
 
-    /* !assert x20 is always 2MB aligned */
+    /* Assumes x20 is 2 MiB aligned. */
 
     /* TTBR0 identity map */
     lsr x1, x20, #21              /* x1 = phys_load_addr >> 21 */
@@ -88,7 +84,7 @@ ttbr0_l2_loop:
     subs x2, x2, #1
     b.ne ttbr0_l2_loop
 
-    /* Also map the DTB (x19) */
+    /* Map the DTB if it shares the TTBR0 L1 entry. */
     lsr x5, x19, #30
     lsr x6, x20, #30
     cmp x5, x6
@@ -106,13 +102,13 @@ ttbr0_l2_loop:
     str x4, [x25, x1, lsl #3]
 skip_dtb_map:
 
-    /* TTBR0 L1 - table descriptor pointing at above l2 entry */
+    /* Install the TTBR0 L1 table descriptor. */
     lsr x1, x20, #30
     and x1, x1, #0x1FF
     orr x4, x25, #0b11            /* valid(bit0) | table(bit1) */
     str x4, [x24, x1, lsl #3]
 
-    /* TTBR1 Higher halh map */
+    /* Build the TTBR1 higher-half map. */
     lsr x1, x21, #21
     and x1, x1, #0x1FF
     mov x2, #16
@@ -131,8 +127,8 @@ ttbr1_l2_loop:
     orr x4, x27, #0b11
     str x4, [x26, x1, lsl #3]
 
-    /* Program MAIR_EL1, TCR_EL1, TTBR0_EL1, TTBR1_EL1 */
-    /* MAIR indexes - 0. 0xFF Normal; 1. 0x00 Device nGnRnE; 2. 0x44 Normal Non-Cacheable*/
+    /* Configure MAIR, TCR, and both translation-table roots. */
+    /* MAIR: index 0 normal, 1 nGnRnE device, 2 non-cacheable normal. */
     movz x0, #0x00ff
     movk x0, #0x0044, lsl #16
     msr mair_el1, x0
@@ -152,7 +148,7 @@ ttbr1_l2_loop:
     dsb ish
     isb
 
-    /* Enable the MMU (SCTLR_EL1.M) plus instruction/data caching. */
+    /* Enable the MMU and instruction/data caches. */
     mrs x0, sctlr_el1
     orr x0, x0, #(1 << 0)
     orr x0, x0, #(1 << 2)
@@ -160,47 +156,44 @@ ttbr1_l2_loop:
     msr sctlr_el1, x0
     isb
 
-    /* From this pt onward, Virtual memory is active */
+    /* Continue at the higher-half entry. */
     movz x0, #:abs_g3:_hh_entry
     movk x0, #:abs_g2_nc:_hh_entry
     movk x0, #:abs_g1_nc:_hh_entry
     movk x0, #:abs_g0_nc:_hh_entry
     br   x0
 
-    /* Unreachable. */
 _hang_boot:
     wfe
     b _hang_boot
 
-/* -------------------------------> HH ENTRY <-------------------------------- */
 .section .text._hh_entry, "ax"
 .global _hh_entry
 
 _hh_entry:
-    /*Initialize stack pointer & 16 bit alignment*/
+    /* Initialize the aligned stack pointer. */
     ldr x0, =_stack_top
     and x0, x0, #~0xF
     mov sp, x0
 
-    /*Enable Access to SIMD and FP registers*/
+    /* Enable SIMD and FP access. */
     mrs x0, cpacr_el1
     orr x0, x0, #(3 << 20)
     msr cpacr_el1, x0
     isb
 
-    /*Zero-initialize the .bss section */
+    /* Clear .bss. */
     ldr x0, =_bss_start
     ldr x1, =_bss_end
 
 bss_loop:
-    /*Clear .bss / Ram */
     cmp x0, x1
     b.hs bss_done
     str xzr, [x0], #8
     b bss_loop
 
 bss_done:
-    /* Reset dtb pointer back to x0 */
+    /* Restore the DTB argument. */
     mov x0, x19
     bl fdt_entry
 

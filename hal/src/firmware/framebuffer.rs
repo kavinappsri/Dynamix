@@ -1,5 +1,4 @@
-//! The linear framebuffer the firmware set up before the kernel took over
-//! (UEFI GOP on x86_64), usable as a regular [`Framebuffer`].
+//! Firmware-provided linear framebuffer.
 
 use crate::device::class::framebuffer::{Framebuffer, FramebufferError};
 
@@ -38,8 +37,7 @@ pub struct FirmwareFramebuffer {
 }
 
 impl FirmwareFramebuffer {
-    /// Builds a framebuffer from firmware-reported geometry. `None` if the
-    /// geometry is empty, inconsistent, or does not fit in `size` bytes.
+    /// Returns `None` for a null base, invalid geometry, or insufficient size.
     pub fn new(base: usize, size: usize, width: u32, height: u32, pixels_per_scan_line: u32, format: PixelFormat) -> Option<Self> {
         let (width, height, stride) = (width as usize, height as usize, pixels_per_scan_line as usize);
         if base == 0 || width == 0 || height == 0 || stride < width {
@@ -74,8 +72,7 @@ impl FirmwareFramebuffer {
     #[inline]
     fn put(&self, x: usize, y: usize, encoded: u32) {
         debug_assert!(x < self.width && y < self.height);
-        // SAFETY: `new` checked that every in-bounds pixel lies inside `size`
-        // bytes from `base`, which its caller said is mapped and writable.
+        // SAFETY: `new` checked the bounds; the caller guarantees mapped, writable memory.
         unsafe { (self.base as *mut u32).add(y * self.stride + x).write_volatile(encoded) };
     }
 

@@ -1,4 +1,4 @@
-//! A small line-oriented console over an input stream and an output stream.
+//! Console over `InputStream` & `OutputStream`
 
 use core::char;
 use alloc::string::String;
@@ -6,26 +6,23 @@ use alloc::string::String;
 use crate::io::{InputStream, OutputStream};
 
 /// Basic text, hexadecimal, and line input I/O over borrowed streams.
-///
-/// Where the bytes come from and go to is up to the streams: a UART, a
-/// keyboard, a screen, or several outputs at once (see [`crate::io::Broadcast`]).
 pub struct Console<'a> {
     input: &'a dyn InputStream,
     output: &'a dyn OutputStream,
 }
 
 impl<'a> Console<'a> {
-    /// Creates a console that reads bytes from `input` and writes them to `output`.
+    /// Creates a console
     pub const fn new(input: &'a dyn InputStream, output: &'a dyn OutputStream) -> Self {
         Self { input, output }
     }
 
-    /// Writes `text` without appending a line ending.
+    /// Writes `text` without `\n`
     pub fn write(&self, text: &str) {
         self.output.write_str(text);
     }
 
-    /// Writes `text` followed by a newline.
+    /// Writes `text` followed `\n`
     pub fn writeln(&self, text: &str) {
         self.output.write_str(text);
         self.output.write_str("\n");
@@ -38,7 +35,7 @@ impl<'a> Console<'a> {
         }
     }
 
-    /// Writes `hex` as sixteen uppercase hexadecimal digits without a prefix.
+    /// Writes `hex` as uppercase hexadecimal digits
     pub fn write_hex(&self, hex: u64) {
         let hex_chars = b"0123456789ABCDEF";
         for i in (0..16).rev() {
@@ -47,8 +44,7 @@ impl<'a> Console<'a> {
         }
     }
 
-    /// Reads one line into `buffer`, echoing what is typed to the output and
-    /// handling backspace. The line ending is not stored.
+    /// Reads one line into `buffer`
     pub fn read_line(&mut self, buffer: &mut String) {
         loop {
             let byte = self.input.read_byte();

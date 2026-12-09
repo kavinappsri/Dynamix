@@ -1,6 +1,6 @@
-//! UEFI Type and protocol definitions
+//! UEFI types and protocol definitions.
 
-///UEFI's provided efi status
+/// UEFI status code.
 pub type EfiStatus = usize;
 
 pub const EFI_SUCCESS: EfiStatus = 0;
@@ -20,7 +20,7 @@ pub const fn efi_is_error(status: EfiStatus) -> bool {
 /// Opaque firmware-owned handle.
 pub type EfiHandle = *mut core::ffi::c_void;
 
-/// A UEFI GUID
+/// UEFI GUID.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct EfiGuid {
@@ -51,7 +51,6 @@ pub const EFI_ACPI_10_TABLE_GUID: EfiGuid = EfiGuid {
     data4: [0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4f],
 };
 
-// Console Output
 #[repr(C)]
 pub struct EfiSimpleTextOutputProtocol {
     pub reset: unsafe extern "efiapi" fn(
@@ -74,8 +73,6 @@ pub struct EfiSimpleTextOutputProtocol {
     _mode: usize,
 }
 
-// Memory Map
-
 pub type EfiMemoryType = u32;
 
 pub const EFI_CONVENTIONAL_MEMORY: EfiMemoryType = 7;
@@ -89,8 +86,6 @@ pub struct EfiMemoryDescriptor {
     pub number_of_pages: u64,
     pub attribute: u64,
 }
-
-//Boot Services
 
 #[repr(C)]
 pub struct EfiTableHeader {
@@ -188,15 +183,11 @@ pub struct EfiBootServices {
 }
 
 
-// configuration table
-
 #[repr(C)]
 pub struct EfiConfigurationTable {
     pub vendor_guid: EfiGuid,
     pub vendor_table: *mut core::ffi::c_void,
 }
-
-// system table
 
 #[repr(C)]
 pub struct EfiSystemTable {
@@ -214,8 +205,6 @@ pub struct EfiSystemTable {
     pub number_of_table_entries: usize,
     pub configuration_table: *mut EfiConfigurationTable,
 }
-
-// GOP
 
 pub type EfiGraphicsPixelFormat = u32;
 

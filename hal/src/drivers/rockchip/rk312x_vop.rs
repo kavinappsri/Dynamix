@@ -1,11 +1,7 @@
-//! RK3126/RK3128 Video Output Processor (VOP, historically "LCDC")
-//! framebuffer driver.
+//! RK3126/RK3128 video output processor (VOP) framebuffer driver.
 //!
-//! TODO for this driver:
-//! - Window 1, the hardware cursor plane, and the scaler (left disabled)
-//! - BCSH (post-processing), TV/HDMI output paths
-//! - Panel timings are a fixed built-in const
-//! - No VOP-internal IOMMU setup
+//! TODO: support window 1 and scaling, BCSH and TV/HDMI output, device-tree
+//! panel timings, and VOP IOMMU setup.
 
 
 use crate::driver;
@@ -20,8 +16,6 @@ use crate::drivers::rockchip::rk312x_pmu::{self, Rk3126PowerDomain, Rk3126Pmu};
 use crate::mem::addr::PhysRange;
 use crate::mem::pmm;
 use crate::mem::mmu;
-// --- Register Offsets ---
-
 const SYS_CTRL: usize = 0x00;
 const DSP_CTRL0: usize = 0x04;
 const DSP_CTRL1: usize = 0x08;
@@ -41,14 +35,12 @@ const DSP_VTOTAL_VS_END: usize = 0x74;
 const DSP_VACT_ST_END: usize = 0x78;
 const REG_CFG_DONE: usize = 0x90;
 
-// --- SYS_CTRL bits ---
 const M_WIN0_EN: u32 = 1 << 0;
 const M_WIN0_FORMAT: u32 = 0x7 << 3;
 const M_AUTO_GATING_EN: u32 = 1 << 31;
-// VOP_FORMAT_ARGB888 == 0, this is a no-op bit pattern=
+// ARGB888 is encoded as zero in this field.
 const V_WIN0_FORMAT_ARGB888: u32 = 0 << 3;
 
-// --- DSP_CTRL0 bits ---
 const M_HSYNC_POL: u32 = 1 << 4;
 const M_VSYNC_POL: u32 = 1 << 5;
 const M_DEN_POL: u32 = 1 << 6;
@@ -56,15 +48,14 @@ const M_DCLK_POL: u32 = 1 << 7;
 const M_DSP_OUT_FORMAT: u32 = 0xf << 0;
 const V_DSP_OUT_FORMAT_P888: u32 = 0xb; // OUT_P888 (24bpp RGB, no dither)
 
-// --- AXI_BUS_CTRL bits (RK312x RGB output clock enable) ---
+// RK312x RGB output clock control.
 const M_RGB_DCLK_EN: u32 = 1 << 24;
 const M_RGB_DCLK_INVERT: u32 = 1 << 25;
 
-// --- ALPHA_CTRL bits ---
 const M_WIN0_ALPHA_EN: u32 = 1 << 0;
 const M_WIN1_ALPHA_EN: u32 = 1 << 1;
 
-/// A fixed-function panel timing. All fields are in pixel clocks
+/// Fixed panel timing, in pixel clocks.
 #[derive(Clone, Copy)]
 struct Mode {
     xres: u32,
@@ -78,10 +69,8 @@ struct Mode {
     lower_margin: u32,
 }
 
-/// Built-in default: a common 800x480 parallel-RGB panel timing, the size
-/// of display most often paired with RK3126 boards. See the module docs
-/// boards with a different panel need this changed until timings can be
-/// read from the device tree.
+/// Built-in 800x480 parallel-RGB timing. Boards with other panels need a
+/// different mode until timings can be read from the device tree.
 const DEFAULT_MODE: Mode = Mode {
     xres: 800,
     yres: 480,
@@ -112,14 +101,12 @@ impl Mode {
     }
 }
 
-/// Backing pixel storage for the framebuffer. Sized for the built-in
-/// default mode; a board using a different (larger) [`DEFAULT_MODE`] must
-/// grow this to match.
+/// Pixel count for the built-in mode.
 const PIXEL_COUNT: usize = (DEFAULT_MODE.xres * DEFAULT_MODE.yres) as usize;
 
 const FRAMEBUFFER_BYTES: usize = PIXEL_COUNT * size_of::<u32>();
 
-/// Smallest buddy order whose `2^order` frames cover [`FRAMEBUFFER_BYTES`]
+/// Smallest buddy order that covers [`FRAMEBUFFER_BYTES`].
 const fn frames_needed_order(bytes: usize) -> usize {
     let frames = bytes.div_ceil(pmm::FRAME_SIZE);
     (usize::BITS - (frames - 1).leading_zeros()) as usize
@@ -143,7 +130,7 @@ impl Rk312xVop {
         unsafe { self.pixels.add(index).write_volatile(color) };
     }
 
-    /// Un-gates and rate-sets every clock the VOP output path needs
+    /// Enables and sets the VOP output clocks.
     fn bring_up_clocks(clocks: &Rk3126Cru, mode: &Mode) -> Result<(), ProbeError> {
         clocks
             .enable(Rk3126Clock::AclkLcdc0)
@@ -166,8 +153,7 @@ impl Rk312xVop {
     fn configure(regs: Mmio, clocks: &Rk3126Cru, pmu: &Rk3126Pmu) -> Result<Self, ProbeError> {
         let mode = DEFAULT_MODE;
 
-        // The VOP sits in the video I/O power domain; its registers do not
-        // answer while that is off.
+        // The VOP registers are unavailable while the video I/O domain is off.
         pmu.power_on(Rk3126PowerDomain::Vio).map_err(|_| ProbeError::InitFailed)?;
         Self::bring_up_clocks(clocks, &mode)?;
 
@@ -177,7 +163,6 @@ impl Rk312xVop {
         let buffer = PhysRange::new(frame.addr(), pmm::FRAME_SIZE << FRAMEBUFFER_ORDER);
 
         if mmu::remap_normal_nc(buffer).is_err() {
-            // remap failed
             let _ = pmm::free_frames(frame, FRAMEBUFFER_ORDER);
             return Err(ProbeError::MappingFailed);
         }
@@ -193,28 +178,25 @@ impl Rk312xVop {
     }
 
     fn program_registers(&self) {
-        // Disable auto-clock-gating during setup
         self.mask_write(SYS_CTRL, M_AUTO_GATING_EN, 0);
 
-        // RK312x-specific: route the RGB parallel output's pixel clock.
+        // Route the pixel clock to the RGB parallel output.
         self.mask_write(
             AXI_BUS_CTRL,
             M_RGB_DCLK_EN | M_RGB_DCLK_INVERT,
             M_RGB_DCLK_EN,
         );
 
-        // Output polarity (active-high sync, active-high data-enable,
-        // rising-edge pixel clock) and 24bpp RGB888 output format.
+        // Active-high sync/data-enable, rising-edge clock, 24bpp RGB888.
         self.mask_write(
             DSP_CTRL0,
             M_HSYNC_POL | M_VSYNC_POL | M_DEN_POL | M_DCLK_POL | M_DSP_OUT_FORMAT,
             V_DSP_OUT_FORMAT_P888,
         );
 
-        // Background color black; no swaps.
+        // Black background, no swaps.
         self.regs.write32(DSP_CTRL1, 0);
 
-        // Horizontal timing.
         let htotal = self.mode.htotal();
         self.regs.write32(
             DSP_HTOTAL_HS_END,
@@ -227,7 +209,7 @@ impl Rk312xVop {
             (hact_end & 0xfff) | ((hact_start & 0xfff) << 16),
         );
 
-        // Vertical timing (progressive only -- no interlaced field support).
+        // Progressive vertical timing.
         let vtotal = self.mode.vtotal();
         self.regs.write32(
             DSP_VTOTAL_VS_END,
@@ -240,8 +222,7 @@ impl Rk312xVop {
             (vact_end & 0xfff) | ((vact_start & 0xfff) << 16),
         );
 
-        // Window 0: full-screen, no scaling (unity scale factor), XRGB8888.
-        // WIN0_VIR's stride field is in pixels for 32bpp formats
+        // Window 0 is full-screen, unscaled XRGB8888; stride is in pixels.
         let stride_words = self.mode.xres;
         self.regs.write32(WIN0_VIR, stride_words & 0x1fff);
         self.regs.write32(
@@ -256,7 +237,6 @@ impl Rk312xVop {
             WIN0_DSP_ST,
             (hact_start & 0xfff) | ((vact_start & 0xfff) << 16),
         );
-        // Unity scale (CalScale(x, x) == 0x1000 for any x)
         self.regs.write32(WIN0_SCL_FACTOR_YRGB, 0x1000 | (0x1000 << 16));
         self.regs.write32(WIN0_SCL_FACTOR_CBR, 0x1000 | (0x1000 << 16));
 
@@ -268,7 +248,7 @@ impl Rk312xVop {
         self.mask_write(SYS_CTRL, M_WIN0_FORMAT, V_WIN0_FORMAT_ARGB888);
         self.mask_write(SYS_CTRL, M_WIN0_EN, M_WIN0_EN);
 
-        // No alpha blending: only one opaque window is active.
+        // Only one opaque window is active.
         self.mask_write(ALPHA_CTRL, M_WIN0_ALPHA_EN | M_WIN1_ALPHA_EN, 0);
 
         self.cfg_done();

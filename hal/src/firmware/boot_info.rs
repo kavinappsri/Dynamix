@@ -1,7 +1,4 @@
-//! The boot information handed to the kernel at start.
-//!
-//! It keeps the kernel independent of how the machine booted (device tree,
-//! UEFI + ACPI, ...) and so of the architecture.
+//! Architecture-independent information passed to the kernel at boot.
 
 use crate::firmware::acpi::{AcpiRoot, AcpiError};
 use crate::mem::addr::PhysRange;
@@ -64,12 +61,11 @@ impl core::fmt::Display for HardwareError {
 
 impl core::error::Error for HardwareError {}
 
-/// The firmware-provided hardware description, whichever form the platform
-/// handed the kernel.
+/// Firmware-provided hardware description.
 pub enum HardwareDescription<'a> {
-    /// A Flattened Device Tree blob
+    /// Flattened Device Tree.
     Fdt(Dtb<'a>),
-    /// ACPI: the RSDP, with ACPICA doing the reading (see [`AcpiRoot`]).
+    /// ACPI root; ACPICA reads the tables.
     Acpi(AcpiRoot),
 }
 
@@ -99,25 +95,23 @@ impl core::fmt::Display for HardwareDescription<'_> {
     }
 }
 
-/// Basic services and hardware description handed to the kernel's entry point
-/// (see [`entry!`](crate::entry)), regardless of arch or bootloader.
+/// Boot services and hardware description passed to the kernel entry point.
 pub struct BootInfo<'a> {
-    /// The firmware/bootloader's hardware description
+    /// Firmware or bootloader hardware description.
     pub hardware: Option<HardwareDescription<'a>>,
 
     /// Usable RAM regions discovered during boot.
     pub memory_regions: RegionList,
 
-    /// The physical range `hardware` itself occupies, if it needs protecting
-    /// from the PMM handing it out as free RAM.
+    /// Physical range occupied by `hardware`, if it must be reserved.
     pub hardware_reserved_range: Option<PhysRange>,
 
-    /// A framebuffer set up by firmware before the kernel took over, if any.
+    /// Firmware-provided framebuffer, if any.
     pub framebuffer: Option<FirmwareFramebuffer>,
 }
 
 impl<'a> BootInfo<'a> {
-    /// Builds an empty `BootInfo` with every field absent.
+    /// Creates an empty `BootInfo`.
     pub const fn empty() -> Self {
         Self {
             hardware: None,

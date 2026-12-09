@@ -1,13 +1,8 @@
-//! Boot-time exercise of the interrupt-driven timers (`after` / `every` /
-//! `cancel` / `sleep`). Needs `timer::init` to have succeeded and interrupts
-//! to be enabled on this core.
-
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
 
 use hal::runtime::timer;
 
-/// How long to wait for something that should take a few milliseconds.
 const PATIENCE_NS: u64 = 2_000_000_000;
 
 static ONE_SHOT_FIRED: AtomicU32 = AtomicU32::new(0);
@@ -15,7 +10,6 @@ static PERIODIC_FIRED: AtomicU32 = AtomicU32::new(0);
 static CANCELLED_FIRED: AtomicU32 = AtomicU32::new(0);
 static DROPPED: AtomicU32 = AtomicU32::new(0);
 
-/// Counts when the callback that owns it is dropped.
 struct DropCounter;
 
 impl Drop for DropCounter {

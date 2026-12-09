@@ -33,9 +33,9 @@ struct DmaAccess {
 /// Errors returned by the `fw_cfg` driver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FwCfgError {
-    /// A requested file name cannot fit in an `fw_cfg` directory entry.
+    /// File name exceeds the directory entry limit.
     FileNameTooLong,
-    /// A Rust object is too large to express in the device's 32-bit DMA length.
+    /// Object exceeds the 32-bit DMA length limit.
     TransferTooLarge,
 }
 
@@ -68,10 +68,10 @@ impl FwCfg {
         let count = self.read_be_u32();
 
         for _ in 0..count {
-            self.skip(4); // File size.
+            self.skip(4);
             let selector =
                 u16::from_be_bytes([self.registers.read8(DATA), self.registers.read8(DATA)]);
-            self.skip(2); // Reserved.
+            self.skip(2);
 
             let mut file_name = [0; DIRECTORY_NAME_LENGTH];
             for byte in &mut file_name {
@@ -88,8 +88,7 @@ impl FwCfg {
 
     /// Writes one plain-old-data object to a selected `fw_cfg` file through DMA.
     ///
-    /// The object remains borrowed until the device reports completion, so its
-    /// backing memory cannot disappear while the DMA transfer is active.
+    /// Keeps `object` borrowed until the device reports completion.
     ///
     /// # Errors
     ///

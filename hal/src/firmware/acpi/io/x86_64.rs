@@ -1,4 +1,4 @@
-//! x86: port I/O instructions, and PCI configuration mechanism #1.
+//! x86 port I/O and PCI configuration mechanism #1.
 
 use super::{PciError, PciLocation, Unavailable, Width};
 use crate::util::sync::IrqSpinLock;
@@ -6,11 +6,10 @@ use crate::arch::port;
 
 pub const PORT_IO: bool = true;
 
-/// Reads `width` from `port`.
+/// Reads `width` bits from `port`.
 ///
 /// # Safety
-/// `port` must be a port the machine really has, and reading it must be
-/// harmless to the rest of the kernel.
+/// `port` must exist, and reading it must be safe.
 pub unsafe fn port_read(port: u16, width: Width) -> Result<u32, Unavailable> {
     // SAFETY: upheld by the caller.
     Ok(unsafe {
@@ -22,10 +21,10 @@ pub unsafe fn port_read(port: u16, width: Width) -> Result<u32, Unavailable> {
     })
 }
 
-/// Writes `width` to `port`.
+/// Writes `width` bits to `port`.
 ///
 /// # Safety
-/// As [`port_read`], for writing.
+/// `port` must exist, and writing to it must be safe.
 pub unsafe fn port_write(port: u16, width: Width, value: u32) -> Result<(), Unavailable> {
     // SAFETY: upheld by the caller.
     unsafe {
@@ -41,13 +40,13 @@ pub unsafe fn port_write(port: u16, width: Width, value: u32) -> Result<(), Unav
 const PCI_CONFIG_ADDRESS: u16 = 0xCF8;
 const PCI_CONFIG_DATA: u16 = 0xCFC;
 
-/// The address/data port pair is a two-step transaction.
+/// Serializes access to the address/data port pair.
 static PCI_LOCK: IrqSpinLock<()> = IrqSpinLock::new(());
 
-/// The dword-aligned config address for `location`/`reg`.
+/// Returns the dword-aligned config address for `location` and `reg`.
 fn pci_address(location: &PciLocation, reg: u32) -> Result<u32, PciError> {
     if location.segment != 0 || reg > 0xFF {
-        // Other segments and extended config space need ECAM.
+        // Other segments and extended config space require ECAM.
         return Err(PciError::Unsupported);
     }
     if location.bus > 0xFF || location.device > 0x1F || location.function > 0x7 {
@@ -64,7 +63,7 @@ fn pci_address(location: &PciLocation, reg: u32) -> Result<u32, PciError> {
 pub fn pci_read_dword(location: &PciLocation, reg: u32) -> Result<u32, PciError> {
     let address = pci_address(location, reg)?;
     let _guard = PCI_LOCK.lock();
-    // SAFETY: the standard PCI configuration mechanism #1 ports.
+    // SAFETY: these are the standard PCI configuration mechanism #1 ports.
     Ok(unsafe {
         port::outl(PCI_CONFIG_ADDRESS, address);
         port::inl(PCI_CONFIG_DATA)

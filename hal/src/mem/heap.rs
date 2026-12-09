@@ -1,8 +1,4 @@
-//! The general kernel heap: a size-class allocator for small blocks and
-//! whole frames from the PMM for large ones.
-//!
-//! Its locks mask interrupts, so it is safe to allocate from an interrupt
-//! handler (though the time spent there is better kept short).
+//! Kernel heap
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{self, NonNull};
@@ -12,30 +8,29 @@ use crate::mem::addr::FRAME_SIZE;
 use crate::mem::pmm::{self, MAX_ORDER};
 use crate::util::sync::IrqSpinLock;
 
-/// Block sizes served by small tier
+/// Block sizes served by the small tier.
 const CLASS_SIZES: [usize; 13] = [16, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 2048];
 const CLASS_COUNT: usize = CLASS_SIZES.len();
 
 /// The largest request small tier serves.
 pub const MAX_SMALL: usize = CLASS_SIZES[CLASS_COUNT - 1];
 
-/// Byte written over small freed blocks, makes use-after-free cases obvious
+/// Byte pattern written to freed small blocks to help spot use-after-free.
 const POISON: u8 = 0xDD;
 
-/// Which tier a request is served
+/// Tier used to serve a request.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Route {
     /// Index into [`CLASS_SIZES`].
     Small(usize),
-    /// This many whole frames, taken from a buddy block that is rounded up to a
-    /// power of two.
+    /// This many whole frames
     Pages(usize),
 }
 
 impl Route {
-    /// Chooses tier for `layout`
+    /// Chooses a tier for `layout`.
     fn of(layout: Layout) -> Option<Route> {
-        // Zero size requests not allowed by global alloc
+        // Treat zero-sized requests as one byte.
         let size = layout.size().max(1);
         let align = layout.align();
 
@@ -55,59 +50,59 @@ impl Route {
     }
 }
 
-/// Free-List link stored in free small block
+/// Free-list link stored in a free small block.
 struct FreeNode {
     next: Option<NonNull<FreeNode>>,
 }
 
-/// Buddy order of the smallest block holding `frames` frames.
+/// Smallest buddy order that can hold `frames` frames.
 fn order_for(frames: usize) -> usize {
     frames.next_power_of_two().trailing_zeros() as usize
 }
 
-/// Returns frames `start..end` of the allocation at `base` to the PMM
+/// Returns frames `start..end` of the allocation at `base` to the PMM.
 fn free_frame_range(base: usize, start: usize, end: usize) {
     let mut at = start;
     while at < end {
-        // Biggest power of two that fits
+        // Largest power-of-two chunk that fits.
         let mut piece = 1usize << (usize::BITS - 1 - (end - at).leading_zeros());
         if at > 0 {
             piece = piece.min(1 << at.trailing_zeros());
         }
         let frame = pmm::PhysFrame::from_addr(crate::mem::addr::PhysAddr::new(base + at * FRAME_SIZE));
-        // Failure here means the heap's own bookkeeping is corrupt.
+        // Failure indicates corrupt heap bookkeeping.
         let result = pmm::free_frames(frame, piece.trailing_zeros() as usize);
         debug_assert!(result.is_ok(), "heap: PMM rejected a free: {result:?}");
         at += piece;
     }
 }
 
-/// Address of frame containing `node`
+/// Address of the frame containing `node`.
 fn frame_base(node: NonNull<FreeNode>) -> usize {
     node.as_ptr() as usize & !(FRAME_SIZE - 1)
 }
 
 /// # Safety
-/// `node` must be a live free-list node.
+/// The caller must ensure `node` is a live free-list node.
 unsafe fn next_of(node: NonNull<FreeNode>) -> Option<NonNull<FreeNode>> {
     unsafe { (*node.as_ptr()).next }
 }
 
 /// # Safety
-/// `node` must be a live free-list node.
+/// The caller must ensure `node` is a live free-list node.
 unsafe fn set_next(node: NonNull<FreeNode>, next: Option<NonNull<FreeNode>>) {
     unsafe { (*node.as_ptr()).next = next }
 }
 
-/// Merges two address-sorted lists into one.
+/// Merges two free lists sorted by address.
 ///
 /// # Safety
-/// Both lists must consist of live free-list nodes and must not share nodes.
+/// Both lists must contain live free-list nodes and must not share nodes.
 unsafe fn merge(mut a: Option<NonNull<FreeNode>>, mut b: Option<NonNull<FreeNode>>) -> Option<NonNull<FreeNode>> {
     let mut head = None;
     let mut tail: Option<NonNull<FreeNode>> = None;
     loop {
-        // SAFETY: every node reached here is a live node of one of the lists.
+        // SAFETY: every node reached is live and belongs to one of the lists.
         let pick = unsafe {
             match (a, b) {
                 (None, None) => break,
@@ -118,23 +113,23 @@ unsafe fn merge(mut a: Option<NonNull<FreeNode>>, mut b: Option<NonNull<FreeNode
             }
         };
         match tail {
-            // SAFETY: `t` is a node we already picked.
+            // SAFETY: `t` is a node already selected from one of the lists.
             Some(t) => unsafe { set_next(t, Some(pick)) },
             None => head = Some(pick),
         }
         tail = Some(pick);
     }
     if let Some(t) = tail {
-        // SAFETY: `t` is the last picked node.
+        // SAFETY: `t` is the last node selected.
         unsafe { set_next(t, None) };
     }
     head
 }
 
-/// Sorts a free list by ascending address.
+/// Sorts a free list by address in ascending order.
 ///
 /// # Safety
-/// The list must consist of live free-list nodes.
+/// The list must contain only live free-list nodes.
 unsafe fn sort_by_address(head: Option<NonNull<FreeNode>>) -> Option<NonNull<FreeNode>> {
     unsafe {
         let first = head?;
@@ -142,7 +137,7 @@ unsafe fn sort_by_address(head: Option<NonNull<FreeNode>>) -> Option<NonNull<Fre
             return head;
         }
 
-        // Split after the middle node.
+        // Split the list after its middle node.
         let mut slow = first;
         let mut fast = next_of(first);
         while let Some(f) = fast {
@@ -159,8 +154,8 @@ unsafe fn sort_by_address(head: Option<NonNull<FreeNode>>) -> Option<NonNull<Fre
     }
 }
 
-/// Takes a `2^order` frame block from the PMM and returns it as a pointer, or
-/// null when the PMM has nothing suitable.
+/// Takes a `2^order`-frame block from the PMM and returns its pointer, or null
+/// if no suitable block is available.
 fn alloc_pages(order: usize) -> *mut u8 {
     for _ in 0..2 {
         let Ok(frame) = pmm::alloc_frames(order) else {
@@ -176,12 +171,12 @@ fn alloc_pages(order: usize) -> *mut u8 {
     ptr::null_mut()
 }
 
-/// State of the small tier, protected by the heap lock.
+/// Small-tier state, protected by the heap lock.
 struct SmallHeap {
     free: [Option<NonNull<FreeNode>>; CLASS_COUNT],
-    /// Frames taken from the PMM for the small tier.
+    /// Frames allocated from the PMM for the small tier.
     frames: usize,
-    /// Bytes currently handed out, counted in whole blocks.
+    /// Bytes currently allocated, counted in whole blocks.
     live_bytes: usize,
 }
 
@@ -196,7 +191,7 @@ impl SmallHeap {
         }
     }
 
-    /// Carves a fresh frame into blocks of class `index` and links them in.
+    /// Splits a fresh frame into blocks of class `index` and links them in.
     /// Returns `false` when the PMM is out of frames.
     fn refill(&mut self, index: usize) -> bool {
         let page = alloc_pages(0);
@@ -206,7 +201,7 @@ impl SmallHeap {
         self.frames += 1;
 
         let size = CLASS_SIZES[index];
-        // Link back to front so the list hands blocks out in address order.
+        // Link blocks in reverse order so allocations return them in address order.
         let mut head = self.free[index];
         for i in (0..FRAME_SIZE / size).rev() {
             unsafe {
@@ -219,24 +214,24 @@ impl SmallHeap {
         true
     }
 
-    /// Returns every completely free frame to the PMM and reports how many.
+    /// Returns all completely free frames to the PMM and reports how many.
     fn trim(&mut self) -> usize {
         let mut released = 0;
         for index in 0..CLASS_COUNT {
             let per_frame = FRAME_SIZE / CLASS_SIZES[index];
-            // With the list sorted, all free blocks of one frame are adjacent.
-            // SAFETY: the list holds live nodes
+            // The sorted list puts each frame's free blocks next to one another.
+            // SAFETY: every node on the list is live.
             let mut cursor = unsafe { sort_by_address(self.free[index].take()) };
             let mut kept_head: Option<NonNull<FreeNode>> = None;
             let mut kept_tail: Option<NonNull<FreeNode>> = None;
 
             while let Some(first) = cursor {
-                // Collect the run of blocks that share `first`'s frame.
+                // Collect consecutive blocks from the same frame.
                 let base = frame_base(first);
                 let mut last = first;
                 let mut count = 1;
                 loop {
-                    // SAFETY: `last` is a live node of the sorted list.
+                    // SAFETY: `last` is a live node in the sorted list.
                     let next = unsafe { next_of(last) };
                     match next {
                         Some(n) if frame_base(n) == base => {
@@ -257,11 +252,11 @@ impl SmallHeap {
                         released += 1;
                         continue;
                     }
-                    // PMM failed; keep the blocks
+                    // The PMM rejected the free; keep these blocks on the list.
                 }
 
-                // SAFETY: `first..=last` is a chain of live nodes, `tail` is the
-                // last node kept so far.
+                // SAFETY: `first..=last` is a chain of live nodes, and `kept_tail`
+                // is the last node kept so far.
                 unsafe {
                     set_next(last, None);
                     match kept_tail {
@@ -278,13 +273,13 @@ impl SmallHeap {
 
     fn alloc(&mut self, index: usize) -> *mut u8 {
         if self.free[index].is_none() && !self.refill(index) {
-            // Out of frames: other classes may be sitting on empty ones.
+            // Other classes may hold completely free frames.
             if self.trim() == 0 || !self.refill(index) {
                 return ptr::null_mut();
             }
         }
         let node = self.free[index].expect("refill left the free list empty");
-        // SAFETY: every node on a free list is a live block that we linked.
+        // SAFETY: every free-list node is a live block linked by this allocator.
         self.free[index] = unsafe { node.as_ref().next };
         self.live_bytes += CLASS_SIZES[index];
         node.as_ptr().cast()
@@ -307,18 +302,18 @@ impl SmallHeap {
     }
 }
 
-/// A snapshot of the heap's bookkeeping
+/// Snapshot of heap bookkeeping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeapStats {
     /// Frames the small tier currently holds from the PMM.
     pub small_frames: usize,
-    /// Bytes currently allocated from the small tier
+    /// Bytes currently allocated from the small tier.
     pub small_live_bytes: usize,
     /// Frames currently held by large allocations.
     pub large_frames: usize,
 }
 
-/// The kernel's general purpose allocator i.e. `global_alloc`
+/// kernel's general-purpose allocator (`global_alloc`).
 pub struct KernelHeap {
     small: IrqSpinLock<SmallHeap>,
     large_frames: AtomicUsize,
@@ -329,8 +324,7 @@ impl KernelHeap {
         Self { small: IrqSpinLock::new(SmallHeap::new()), large_frames: AtomicUsize::new(0) }
     }
 
-    /// Gives every completely free small-tier frame back to the PMM and returns
-    /// how many were released.
+    /// Gives every completely free small-tier frame back to the PMM; returns how many were released.
     pub fn trim(&self) -> usize {
         self.small.lock().trim()
     }
@@ -388,11 +382,11 @@ unsafe impl GlobalAlloc for KernelHeap {
         let old_route = Route::of(layout);
         let new_route = Route::of(new_layout);
 
-        // Same block (size class or frame count): nothing to move.
+        // The size class or frame count is unchanged
         if old_route.is_some() && old_route == new_route {
             return ptr;
         }
-        // Fewer frames: give the tail back and keep the block where it is.
+        // If fewer frames are needed, return the tail and keep the block in place.
         #[allow(clippy::collapsible_if)] // false positive
         if let (Some(Route::Pages(old)), Some(Route::Pages(new))) = (old_route, new_route) {
             if new < old {
@@ -402,7 +396,7 @@ unsafe impl GlobalAlloc for KernelHeap {
             }
         }
 
-        // SAFETY: standard grow/shrink-by-copy, upholding the caller's contract.
+        // SAFETY: this follows grow/shrink-by-copy pattern and preserves the caller's contract.
         unsafe {
             let new_ptr = self.alloc(new_layout);
             if !new_ptr.is_null() {

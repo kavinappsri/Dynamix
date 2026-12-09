@@ -1,5 +1,4 @@
-//! The CPU dependent half of fault reporting; the report itself is
-//! [`crate::runtime::fault`].
+//! x86_64 fault-reporting support.
 
 use core::arch::asm;
 use core::fmt::Write;
@@ -14,8 +13,7 @@ const MAX_SCAN_HITS: usize = 48;
 /// How much stack the scan looks at.
 const MAX_SCAN_BYTES: usize = 8 * 1024;
 
-/// Output with no driver and no setup. x86_64 has a fixed place to look:
-/// COM1 in port I/O space.
+/// Writes to COM1 without relying on driver setup.
 pub fn emergency_putc(byte: u8) {
     const COM1: u16 = 0x3F8;
     const LINE_STATUS: u16 = 5;
@@ -47,15 +45,8 @@ pub fn undefined_instruction() {
     unsafe { asm!("ud2") };
 }
 
-/// Prints the backtrace lines after the first `n`.
-///
-/// The UEFI target uses the Windows x64 ABI, where `rbp` does not reliably
-/// point at a `[previous rbp, return address]` record, so the frame chain
-/// cannot be followed here. Scan the stack instead: print every value on it
-/// that looks like a return address (inside the kernel image, and directly
-/// after a `call` instruction). This is a heuristic: it finds the real return
-/// addresses, plus stale ones left over from earlier calls that happen to
-/// still be on the stack.
+/// Prints backtrace lines after the first `n` by scanning for possible return
+/// addresses; stale stack values may also match.
 pub fn backtrace(out: &mut dyn Write, report: &FaultReport<'_>, mut n: usize) {
     let Some((image_start, image_end)) = handoff::image_bounds() else {
         let _ = writeln!(out, "  (image bounds not known yet, no stack scan)");

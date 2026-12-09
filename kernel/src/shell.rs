@@ -1,6 +1,3 @@
-//! The command shell.
-
-
 use core::fmt::Write;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -25,23 +22,12 @@ pub enum Command {
     Unknown,
 }
 
-/// Runs the command loop forever.
-/// `display` is only for the `fill` command; without one the shell works the same, minus `fill`.
+/// command loop task entry
 pub fn run(console: &mut Console, display: Option<&dyn Framebuffer>) -> ! {
     let mut input_buffer = String::new();
 
     loop {
-        // Deferred work (interrupt bottom halves) runs on the work queue's
-        // worker task, beside this one; nothing to do for it here.
-        //
-        // Without a running scheduler (no timer to drive it) there is no
-        // worker, and the queue is run here, between commands, as before.
-        if !hal::runtime::sched::is_running() {
-            hal::runtime::work::run_pending();
-        }
-
-        // Cleared at the top, not the bottom: the usage branches below
-        // `continue`, and a stale half-typed line must not leak into the next one.
+        // cleared at the top,
         input_buffer.clear();
 
         console.write("[#] -> ");

@@ -1,4 +1,4 @@
-//! ACPI for the kernel, powered by Intel ACPICA.
+//! Kernel ACPI support, powered by ACPICA.
 
 mod error;
 mod io;
@@ -28,15 +28,14 @@ use core::fmt;
 
 use crate::mem::addr::PhysAddr;
 
-/// The ACPI description of a machine, as the bootloader found it: where the
-/// RSDP is, and nothing else.
+/// Physical address of the firmware-provided RSDP.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AcpiRoot {
     rsdp: PhysAddr,
 }
 
 impl AcpiRoot {
-    /// Wraps the physical address of the RSDP.
+    /// Creates an ACPI root from the RSDP address.
     pub const fn new(rsdp: PhysAddr) -> Self {
         Self { rsdp }
     }
@@ -46,18 +45,17 @@ impl AcpiRoot {
         self.rsdp
     }
 
-    /// Starts ACPICA: loads the static tables and the AML namespace.
+    /// Starts ACPICA and loads the tables and AML namespace.
     pub fn init(&self) -> Result<(), AcpiError> {
         Acpi::start(self.rsdp)
     }
 
-    /// Switches the hardware into ACPI mode: events, the SCI handler, and the
-    /// device/region initialization methods (`_REG`, `_STA`, `_INI`).
+    /// Enables ACPI mode, events, and device initialization methods.
     pub fn enable(&self) -> Result<(), AcpiError> {
         self.acpi().ok_or(AcpiError::NotReady)?.enable()
     }
 
-    /// ACPICA itself, if [`init`](Self::init) worked.
+    /// Returns ACPICA after successful initialization.
     pub fn acpi(&self) -> Option<&'static Acpi> {
         Acpi::get()
     }

@@ -1,12 +1,10 @@
-//! Boot-time exercise of the deferred work queue.
-
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use hal::arch::cpu;
 use hal::runtime::interrupts::{self, Irq, IrqStatus};
 use hal::runtime::work::{self, WorkError};
 
-/// Each item appends its digit, so the final value shows the order.
+// each item appends its digit, thus final val shows order
 static LOG: AtomicU32 = AtomicU32::new(0);
 static CHAINED: AtomicU32 = AtomicU32::new(0);
 static IRQ_WORK_RAN: AtomicU32 = AtomicU32::new(0);
@@ -18,7 +16,6 @@ fn append(digit: u32) {
     LOG.store(LOG.load(Ordering::Relaxed) * 10 + digit, Ordering::Relaxed);
 }
 
-/// Submits another item while running, to prove the lock is not held.
 fn chain() {
     let _ = work::submit(chained_tail);
 }
@@ -66,7 +63,6 @@ fn fifo_and_context() -> Result<(), &'static str> {
 
 fn submit_from_item() -> Result<(), &'static str> {
     work::submit(chain).map_err(|_| "submit failed")?;
-    // Only the item that was waiting runs; the one it queued waits.
     if work::run_pending() != 1 {
         return Err("run_pending ran items submitted during the call");
     }
@@ -93,7 +89,7 @@ fn full_queue() -> Result<(), &'static str> {
     if work::run_pending() != work::CAPACITY {
         return Err("a full queue did not drain completely");
     }
-    // The ring wrapped around by now; it must still work.
+    // the ring wrapped around by now, it should still work.
     fifo_after_wrap()
 }
 
@@ -109,8 +105,6 @@ fn fifo_after_wrap() -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The real use case: an interrupt handler submits, the main context runs it.
-/// Skipped if the interrupt controller has no software interrupts.
 fn from_interrupt() -> Result<(), &'static str> {
     let Some(irq) = interrupts::software_irq(0) else {
         return Ok(());

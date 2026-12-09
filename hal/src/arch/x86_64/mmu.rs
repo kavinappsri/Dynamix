@@ -1,8 +1,5 @@
-//! x86_64 paging: table pool, mapping primitives and CPU setup.
-//!
-//! Locking: mapping entry points take a spin lock. Interrupts are masked in
-//! the kernel for now; once they are enabled, callers that can run in
-//! interrupt context must not map.
+//! x86_64 page tables, mapping primitives, and CPU setup.
+//! Mapping takes a spin lock; handlers must not map when interrupts are enabled.
 
 use crate::util::error::impl_error;
 use core::arch::asm;
@@ -13,14 +10,14 @@ use crate::mem::addr::PhysRange;
 use crate::mem::mmu::MmuError;
 use crate::util::sync::IrqSpinLock;
 
-/// The kernel image lives in virtual memory.
+/// Higher-half virtual base of the kernel image.
 pub const KERNEL_VIRT_BASE: u64 = 0xFFFF_FFFF_8000_0000;
 
 pub(crate) const PAGE_SIZE: u64 = 4096;
 const HUGE_PAGE_SIZE: u64 = 2 * 1024 * 1024;
 const ENTRIES_PER_TABLE: usize = 512;
 
-/// Table pages available.
+/// Pages in the static table pool.
 const POOL_PAGES: usize = 128;
 
 /// Highest address an identity mapping may reach.
@@ -41,9 +38,7 @@ const HUGE_ADDRESS_MASK: u64 = 0x000F_FFFF_FFE0_0000;
 const PAGE_CACHE_MASK: u64 = WRITE_THROUGH | CACHE_DISABLE | PAT_4K;
 const HUGE_CACHE_MASK: u64 = WRITE_THROUGH | CACHE_DISABLE | PAT_2M;
 
-// IA32_PAT. Entry 4 (selected by PAT=1, PCD=0, PWT=0) is reprogrammed to
-// write-combining and used for `NormalNc`; entries 0 (WB) and 3 (UC) keep
-// their power-on meaning for `Normal` and `Device`.
+// IA32_PAT entry 4 is write-combining; entries 0 (WB) and 3 (UC) retain their defaults.
 const IA32_PAT: u32 = 0x277;
 const PAT_ENTRY4_SHIFT: u32 = 32;
 const PAT_TYPE_WC: u64 = 0x01;
@@ -116,7 +111,7 @@ impl From<PagingError> for MmuError {
 pub enum MemKind {
     /// Ordinary write-back RAM.
     Normal,
-    /// Non-cacheable RAM-like memory
+    /// Non-cacheable RAM-like memory.
     NormalNc,
     /// Registers and other strongly uncacheable memory.
     Device,
@@ -139,10 +134,6 @@ impl MemKind {
     }
 }
 
-// ---------------------------------------------------------------------------
-// State shared with the handoff code
-// ---------------------------------------------------------------------------
-
 /// Physical address of the PML4 once installed, `None` before.
 pub fn root() -> Option<u64> {
     match ROOT.load(Ordering::Acquire) {
@@ -151,19 +142,19 @@ pub fn root() -> Option<u64> {
     }
 }
 
-/// Records the PML4 built by `handoff::paging::prepare`.
+/// Installs the PML4 built by `handoff::paging::prepare`.
 pub(crate) fn install_root(root: u64) -> Result<(), PagingError> {
     ROOT.compare_exchange(0, root, Ordering::AcqRel, Ordering::Acquire)
         .map(|_| ())
         .map_err(|_| PagingError::AlreadyInstalled)
 }
 
-/// Records the virtual-minus-physical offset of the higher-half image alias.
+/// Sets the virtual-minus-physical offset of the higher-half image alias.
 pub(crate) fn set_virt_offset(offset: u64) {
     VIRT_OFFSET.store(offset, Ordering::Release);
 }
 
-/// Converts a kernel address to physical (lower-half addresses are already physical).
+/// Converts a kernel address to physical; lower-half addresses are unchanged.
 pub fn va_to_pa(address: usize) -> usize {
     let address = address as u64;
     if address >= KERNEL_VIRT_BASE {
@@ -173,16 +164,13 @@ pub fn va_to_pa(address: usize) -> usize {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Table primitives
-// ---------------------------------------------------------------------------
 
-/// Virtual address of the pool table at physical address `phys`.
+/// Returns the virtual address of the table at physical address `phys`.
 fn table_ptr(phys: u64) -> *mut Table {
     phys.wrapping_add(VIRT_OFFSET.load(Ordering::Relaxed)) as *mut Table
 }
 
-/// Hands out the next zeroed table page from the pool; returns its physical address.
+/// Allocates a zeroed table page and returns its physical address.
 pub(crate) fn alloc_table() -> Result<u64, PagingError> {
     let index = POOL_USED.fetch_add(1, Ordering::Relaxed);
     if index >= POOL_PAGES {
@@ -197,8 +185,7 @@ pub(crate) fn alloc_table() -> Result<u64, PagingError> {
     Ok((virt as u64).wrapping_sub(VIRT_OFFSET.load(Ordering::Relaxed)))
 }
 
-/// Returns the physical address of the table `parent[index]` points at,
-/// creating it if absent.
+/// Returns the table at `parent[index]`, allocating it if absent.
 unsafe fn next_table(parent: u64, index: usize) -> Result<u64, PagingError> {
     let parent = table_ptr(parent);
     // SAFETY: upheld by the caller; `index` is masked to 9 bits by every caller.
@@ -211,10 +198,8 @@ unsafe fn next_table(parent: u64, index: usize) -> Result<u64, PagingError> {
     Ok(child)
 }
 
-/// Maps `[va, va + len)` to `[pa, pa + len)` as `kind`. Pages that are already
-/// mapped with the same memory type are left alone; ones mapped with a
-/// different type fail with [`PagingError::TypeConflict`] (use `remap_range`
-/// to change a type on purpose).
+/// Maps `[va, va + len)` to `[pa, pa + len)` as `kind`.
+/// Existing mappings with another type return [`PagingError::TypeConflict`].
 pub(crate) unsafe fn map_range(root: u64, va: u64, pa: u64, len: u64, kind: MemKind) -> Result<(), PagingError> {
     if (va | pa) & (PAGE_SIZE - 1) != 0 {
         return Err(PagingError::Misaligned);
@@ -238,7 +223,7 @@ pub(crate) unsafe fn map_range(root: u64, va: u64, pa: u64, len: u64, kind: MemK
                 if pd_entry & HUGE_CACHE_MASK != kind.bits(true) {
                     return Err(PagingError::TypeConflict);
                 }
-                // Already covered by a 2 MiB page: skip to the next boundary.
+                // Skip the remainder of this existing 2 MiB mapping.
                 offset += core::cmp::min(HUGE_PAGE_SIZE - (v & (HUGE_PAGE_SIZE - 1)), remaining);
                 continue;
             }
@@ -269,9 +254,7 @@ fn invlpg(address: u64) {
     unsafe { asm!("invlpg [{}]", in(reg) address, options(nostack, preserves_flags)) };
 }
 
-/// Changes the memory type of the already-mapped, page-aligned range
-/// `[start, start + len)`. Pages that already have the wanted type are not
-/// touched.
+/// Changes the memory type of an existing page-aligned range.
 unsafe fn remap_range(root: u64, start: u64, len: u64, kind: MemKind) -> Result<(), PagingError> {
     let end = start + len;
     let mut v = start;
@@ -307,7 +290,7 @@ unsafe fn remap_range(root: u64, start: u64, len: u64, kind: MemKind) -> Result<
                     continue;
                 }
 
-                // Only part of the 2 MiB page changes: split it into 4 KiB pages.
+                // Split the 2 MiB page when only part of it is being remapped.
                 let pt = alloc_table()?;
                 let base = entry & HUGE_ADDRESS_MASK;
                 let mut attrs = entry & !(HUGE_ADDRESS_MASK | HUGE | PAT_2M);
@@ -347,8 +330,7 @@ fn page_span(phys: u64, len: u64) -> Result<(u64, u64), PagingError> {
     Ok((start, end - start))
 }
 
-/// Identity-maps `len` bytes at physical address `phys` as `kind`, skipping
-/// anything already mapped with that type.
+/// Identity-maps `len` bytes at `phys` as `kind`.
 fn map_identity(phys: u64, len: u64, kind: MemKind) -> Result<(), PagingError> {
     let root = root().ok_or(PagingError::NotInstalled)?;
     let (start, len) = page_span(phys, len)?;
@@ -371,7 +353,7 @@ fn remap_identity(phys: u64, len: u64, kind: MemKind) -> Result<(), PagingError>
 // Service-facing API (same names and signatures as the other architectures)
 // ---------------------------------------------------------------------------
 
-/// Whether the boot tables are installed, i.e. whether `map_*` can work.
+/// Whether the boot tables are installed.
 pub fn is_ready() -> bool {
     root().is_some()
 }
@@ -380,7 +362,7 @@ fn raw(range: PhysRange) -> (u64, u64) {
     (range.start().as_usize() as u64, range.len() as u64)
 }
 
-/// Identity-maps `range` as strongly uncacheable device memory.
+/// Identity-maps `range` as uncacheable device memory.
 pub fn map_device(range: PhysRange) -> Result<(), MmuError> {
     let (phys, len) = raw(range);
     map_identity(phys, len, MemKind::Device).map_err(Into::into)
