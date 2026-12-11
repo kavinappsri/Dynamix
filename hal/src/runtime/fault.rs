@@ -9,15 +9,12 @@ use crate::firmware::framebuffer::FirmwareFramebuffer;
 use crate::util::sync::StaticCell;
 
 /// Maximum frames to print, including the faulting `pc`.
-#[allow(dead_code)]
 const MAX_FRAMES: usize = 24;
 
 /// Maximum frame-pointer distance from the faulting stack hint.
-#[allow(dead_code)]
 const MAX_STACK_SPAN: usize = 256 * 1024;
 
 /// Maximum distance from `dynamix_fault_anchor` for a return address.
-#[allow(dead_code)]
 const IMAGE_WINDOW: usize = 32 * 1024 * 1024;
 
 static FAULT_FRAMEBUFFER: StaticCell<FirmwareFramebuffer> = StaticCell::uninit();
@@ -146,7 +143,6 @@ pub fn print(report: &FaultReport<'_>) {
     let _ = writeln!(out, "anchor: {}", Hex(dynamix_fault_anchor as *const () as usize));
 }
 
-#[allow(dead_code)]
 fn in_image(address: usize) -> bool {
     address.abs_diff(dynamix_fault_anchor as *const () as usize) < IMAGE_WINDOW
 }
@@ -167,7 +163,6 @@ fn print_backtrace(out: &mut Out, report: &FaultReport<'_>) {
     arch::fault::backtrace(out, report, n);
 }
 
-#[allow(dead_code)]
 pub(crate) fn walk_frame_chain(out: &mut dyn Write, report: &FaultReport<'_>, mut n: usize) {
     let word = size_of::<usize>();
     let mut fp = report.frame_pointer;
@@ -249,7 +244,7 @@ pub fn crash(kind: CrashKind) -> ! {
         CrashKind::UnmappedRead => {
             // The top page is unmapped.
             let address = (usize::MAX & !0xFFF) as *const u32;
-            // SAFETY: not safe, on purpose: this is the fault being tested.
+            // SAFETY: not safe on purpose
             let value = unsafe { core::ptr::read_volatile(address) };
             panic!("unmapped read unexpectedly returned {value:#x}")
         }

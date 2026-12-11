@@ -70,7 +70,7 @@ pub fn run(heap: &KernelHeap) -> Result<(), &'static str> {
         unsafe {
             let ptr = alloc(layout);
             if ptr.is_null() {return Err("heap: alloc with align failed")}
-            if ptr as usize % align != 0 { return Err("heap: misaligned block for align") }
+            if !(ptr as usize).is_multiple_of(align) { return Err("heap: misaligned block for align") }
             assert!(!ptr.is_null(), "heap: alloc with align {align} failed");
             assert_eq!(ptr as usize % align, 0, "heap: misaligned block for align {align}");
             dealloc(ptr, layout);

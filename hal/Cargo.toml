@@ -29,3 +29,6 @@ driver-rk3126-vop = ["driver-rk3126-cru"]
 
 [dependencies]
 acpica-sys = { path = "../acpica-sys" }
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+bootproto = { path = "../bootproto" }

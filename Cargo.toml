@@ -3,8 +3,9 @@ members = [
     "acpica-sys",
     "hal",
     "kernel",
-    "hosttests"
-]
+    "hosttests",
+    "bootproto"
+, "loader"]
 default-members = [
     "acpica-sys",
     "hal",

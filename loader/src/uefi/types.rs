@@ -1,26 +1,25 @@
-//! UEFI types and protocol definitions.
+//! UEFI Type and protocol definitions
 
-/// UEFI status code.
 pub type EfiStatus = usize;
 
+#[allow(dead_code)]
 pub const EFI_SUCCESS: EfiStatus = 0;
 
-/// UEFI errors have the top bit of the native word set (bit 63 or bit 31).
 const ERROR_BIT: EfiStatus = 1 << (EfiStatus::BITS - 1);
 pub const EFI_LOAD_ERROR: EfiStatus = ERROR_BIT | 1;
 pub const EFI_INVALID_PARAMETER: EfiStatus = ERROR_BIT | 2;
 pub const EFI_BUFFER_TOO_SMALL: EfiStatus = ERROR_BIT | 5;
 pub const EFI_NOT_FOUND: EfiStatus = ERROR_BIT | 14;
+pub const EFI_OUT_OF_RESOURCES: EfiStatus = ERROR_BIT | 9;
 
 #[inline]
 pub const fn efi_is_error(status: EfiStatus) -> bool {
     status & ERROR_BIT != 0
 }
 
-/// Opaque firmware-owned handle.
+/// firmware owned handle.
 pub type EfiHandle = *mut core::ffi::c_void;
 
-/// UEFI GUID.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct EfiGuid {
@@ -36,14 +35,24 @@ pub const EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID: EfiGuid = EfiGuid {
     data3: 0x4a38,
     data4: [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a],
 };
-
+pub const EFI_LOADED_IMAGE_PROTOCOL_GUID: EfiGuid = EfiGuid {
+    data1: 0x5b1b_31a1,
+    data2: 0x9562,
+    data3: 0x11d2,
+    data4: [0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+};
+pub const EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID: EfiGuid = EfiGuid {
+    data1: 0x964e_5b22,
+    data2: 0x6459,
+    data3: 0x11d2,
+    data4: [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+};
 pub const EFI_ACPI_20_TABLE_GUID: EfiGuid = EfiGuid {
     data1: 0x8868_e871,
     data2: 0xe4f1,
     data3: 0x11d3,
     data4: [0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81],
 };
-
 pub const EFI_ACPI_10_TABLE_GUID: EfiGuid = EfiGuid {
     data1: 0xeb9d_2d30,
     data2: 0x2d88,
@@ -61,8 +70,7 @@ pub struct EfiSimpleTextOutputProtocol {
         this: *mut EfiSimpleTextOutputProtocol,
         string: *const u16,
     ) -> EfiStatus,
-    // Remaining fields exist in the real protocol but are unused by us;
-    // keep their space so field offsets below stay correct if we add more.
+    // remaining fields unused by us
     _test_string: usize,
     _query_mode: usize,
     _set_mode: usize,
@@ -75,7 +83,13 @@ pub struct EfiSimpleTextOutputProtocol {
 
 pub type EfiMemoryType = u32;
 
+pub const EFI_LOADER_DATA: EfiMemoryType = 2;
 pub const EFI_CONVENTIONAL_MEMORY: EfiMemoryType = 7;
+pub const EFI_MEMORY_MAPPED_IO: EfiMemoryType = 11;
+pub const EFI_MEMORY_MAPPED_IO_PORT_SPACE: EfiMemoryType = 12;
+
+/// `EFI_ALLOCATE_TYPE` values for `AllocatePages`.
+pub const ALLOCATE_ANY_PAGES: u32 = 0;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -96,15 +110,17 @@ pub struct EfiTableHeader {
     pub reserved: u32,
 }
 
+/// EFI Boot services table
+///
+/// The unimplemented / undeclared fields are kept here for offset correctness. If we ever need them,
+/// we'll implement and use them
 #[repr(C)]
 pub struct EfiBootServices {
     pub hdr: EfiTableHeader,
 
-    // Task Priority services - unused, kept for offset correctness.
     _raise_tpl: usize,
     _restore_tpl: usize,
 
-    // Memory services
     pub allocate_pages: unsafe extern "efiapi" fn(
         alloc_type: u32,
         memory_type: EfiMemoryType,
@@ -128,7 +144,6 @@ pub struct EfiBootServices {
     pub free_pool:
         unsafe extern "efiapi" fn(buffer: *mut core::ffi::c_void) -> EfiStatus,
 
-    // Event & timer services - unused, kept for offset correctness.
     _create_event: usize,
     _set_timer: usize,
     _wait_for_event: usize,
@@ -136,18 +151,20 @@ pub struct EfiBootServices {
     _close_event: usize,
     _check_event: usize,
 
-    // Protocol handler services - unused except locate_protocol below.
     _install_protocol_interface: usize,
     _reinstall_protocol_interface: usize,
     _uninstall_protocol_interface: usize,
-    _handle_protocol: usize,
+    pub handle_protocol: unsafe extern "efiapi" fn(
+        handle: EfiHandle,
+        protocol: *const EfiGuid,
+        interface: *mut *mut core::ffi::c_void,
+    ) -> EfiStatus,
     _reserved: usize,
     _register_protocol_notify: usize,
     _locate_handle: usize,
     _locate_device_path: usize,
     _install_configuration_table: usize,
 
-    // Image services - unused, kept for offset correctness.
     _load_image: usize,
     _start_image: usize,
     _exit: usize,
@@ -156,21 +173,17 @@ pub struct EfiBootServices {
     pub exit_boot_services:
         unsafe extern "efiapi" fn(image_handle: EfiHandle, map_key: usize) -> EfiStatus,
 
-    // Misc services - unused, kept for offset correctness.
     _get_next_monotonic_count: usize,
-    _stall: usize,
+    pub stall: unsafe extern "efiapi" fn(microseconds: usize) -> EfiStatus,
     _set_watchdog_timer: usize,
 
-    // Driver support services - unused, kept for offset correctness.
     _connect_controller: usize,
     _disconnect_controller: usize,
 
-    // Open/close protocol - unused, kept for offset correctness.
     _open_protocol: usize,
     _close_protocol: usize,
     _open_protocol_information: usize,
 
-    // Library services
     _protocols_per_handle: usize,
     _locate_handle_buffer: usize,
     pub locate_protocol: unsafe extern "efiapi" fn(
@@ -178,10 +191,7 @@ pub struct EfiBootServices {
         registration: *mut core::ffi::c_void,
         interface: *mut *mut core::ffi::c_void,
     ) -> EfiStatus,
-    // The remainder of the real table (install/uninstall multiple protocol
-    // interfaces, CalculateCrc32, Copy/SetMem, CreateEventEx) is unused.
 }
-
 
 #[repr(C)]
 pub struct EfiConfigurationTable {
@@ -211,6 +221,7 @@ pub type EfiGraphicsPixelFormat = u32;
 pub const PIXEL_RGB_RESERVED_8BIT_PER_COLOR: EfiGraphicsPixelFormat = 0;
 pub const PIXEL_BGR_RESERVED_8BIT_PER_COLOR: EfiGraphicsPixelFormat = 1;
 pub const PIXEL_BIT_MASK: EfiGraphicsPixelFormat = 2;
+#[allow(dead_code)]
 pub const PIXEL_BLT_ONLY: EfiGraphicsPixelFormat = 3;
 
 #[repr(C)]
@@ -257,4 +268,55 @@ pub struct EfiGraphicsOutputProtocol {
     ) -> EfiStatus,
     _blt: usize,
     pub mode: *mut EfiGraphicsOutputProtocolMode,
+}
+
+#[repr(C)]
+pub struct EfiLoadedImageProtocol {
+    pub revision: u32,
+    pub parent_handle: EfiHandle,
+    pub system_table: *mut EfiSystemTable,
+    /// device the image was loaded from.
+    pub device_handle: EfiHandle,
+    pub file_path: *mut core::ffi::c_void,
+    pub reserved: *mut core::ffi::c_void,
+    pub load_options_size: u32,
+    pub load_options: *mut core::ffi::c_void,
+    /// Where the loader was loaded.
+    pub image_base: *mut core::ffi::c_void,
+    pub image_size: u64,
+    // rest are unused
+}
+
+#[repr(C)]
+pub struct EfiSimpleFileSystemProtocol {
+    pub revision: u64,
+    pub open_volume: unsafe extern "efiapi" fn(
+        this: *mut EfiSimpleFileSystemProtocol,
+        root: *mut *mut EfiFileProtocol,
+    ) -> EfiStatus,
+}
+
+pub const EFI_FILE_MODE_READ: u64 = 1;
+
+#[repr(C)]
+pub struct EfiFileProtocol {
+    pub revision: u64,
+    pub open: unsafe extern "efiapi" fn(
+        this: *mut EfiFileProtocol,
+        new_handle: *mut *mut EfiFileProtocol,
+        file_name: *const u16,
+        open_mode: u64,
+        attributes: u64,
+    ) -> EfiStatus,
+    pub close: unsafe extern "efiapi" fn(this: *mut EfiFileProtocol) -> EfiStatus,
+    _delete: usize,
+    pub read: unsafe extern "efiapi" fn(
+        this: *mut EfiFileProtocol,
+        buffer_size: *mut usize,
+        buffer: *mut core::ffi::c_void,
+    ) -> EfiStatus,
+    _write: usize,
+    pub get_position: unsafe extern "efiapi" fn(this: *mut EfiFileProtocol, position: *mut u64) -> EfiStatus,
+    pub set_position: unsafe extern "efiapi" fn(this: *mut EfiFileProtocol, position: u64) -> EfiStatus,
+    // rest are unused.
 }

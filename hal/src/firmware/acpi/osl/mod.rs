@@ -163,12 +163,16 @@ unsafe fn allocate(size: u64, zeroed: bool) -> *mut c_void {
         base.add(ALLOC_HEADER) as *mut c_void
     }
 }
+/// # Safety
+/// in function definition
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsAllocate(size: u64) -> *mut c_void {
     // SAFETY: forwarded contract.
     unsafe { allocate(size, false) }
 }
 
+/// # Safety
+/// in function definition
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn AcpiOsAllocateZeroed(size: u64) -> *mut c_void {
     // SAFETY: forwarded contract.

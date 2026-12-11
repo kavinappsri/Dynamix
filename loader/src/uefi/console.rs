@@ -1,15 +1,11 @@
-//! UEFI text console implementing [`core::fmt::Write`].
-//!
-//! Only usable before `ExitBootServices`.
+//! The firmware text console
 
 use core::fmt;
-
-use super::types::EfiSimpleTextOutputProtocol;
+use crate::uefi::types::EfiSimpleTextOutputProtocol;
 
 /// UCS-2 code units written per `OutputString` call (NUL excluded).
 const CHUNK: usize = 63;
 
-/// A handle to the firmware console. A null console silently discards output.
 pub struct ConOut(*mut EfiSimpleTextOutputProtocol);
 
 impl ConOut {
@@ -32,8 +28,7 @@ impl ConOut {
 }
 
 impl fmt::Write for ConOut {
-    /// Converts to UCS-2 in fixed chunks (there is no length-based
-    /// `OutputString`). `\n` becomes `\r\n`; non-ASCII becomes `?`.
+    /// Converts to UCS-2 in fixed chunks
     fn write_str(&mut self, s: &str) -> fmt::Result {
         if self.0.is_null() {
             return Ok(());
@@ -41,7 +36,7 @@ impl fmt::Write for ConOut {
         let mut buf = [0u16; CHUNK + 1];
         let mut len = 0;
         for byte in s.bytes() {
-            // A newline needs two units; keep room for both.
+            // A newline needs two units
             if len + 2 > CHUNK {
                 self.flush(&mut buf, &mut len);
             }

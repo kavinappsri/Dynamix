@@ -1,23 +1,16 @@
 //! `GetMemoryMap` retrieval.
 
-use crate::util::error::impl_error;
 use core::cell::UnsafeCell;
-use core::mem::size_of;
 use core::sync::atomic::{AtomicBool, Ordering};
+use bootproto::MemoryRegion;
+use crate::uefi::impl_error;
+use crate::uefi::types::{efi_is_error, EfiBootServices, EfiMemoryDescriptor, EfiStatus, EFI_BUFFER_TOO_SMALL, EFI_CONVENTIONAL_MEMORY};
 
-use super::types::{self, EfiBootServices, EfiMemoryDescriptor, EfiStatus};
-use crate::mem::addr::{PhysAddr, PhysRange};
-
-/// Excludes physical memory below this address from usable RAM.
-const LOW_MEMORY_LIMIT: usize = 1 << 20;
-
-/// UEFI page size in bytes.
-const UEFI_PAGE_SIZE: usize = 4096;
-
-/// Static descriptor buffer size; available before the allocator.
+const LOW_MEMORY_LIMIT: u64 = 1 << 20;
+const UEFI_PAGE_SIZE: u64 = 4096;
+/// Size of the static descriptor buffer
 const BUFFER_BYTES: usize = 64 * 1024;
 
-/// Minimum descriptor size: type, padding, and four `u64` fields.
 const MIN_DESCRIPTOR_SIZE: usize = size_of::<u32>() * 2 + size_of::<u64>() * 4;
 
 #[repr(C, align(8))]
@@ -29,25 +22,20 @@ unsafe impl Sync for MapBuffer {}
 static BUFFER: MapBuffer = MapBuffer(UnsafeCell::new([0; BUFFER_BYTES]));
 static BUFFER_TAKEN: AtomicBool = AtomicBool::new(false);
 
-/// Memory map stored in the static buffer.
 pub struct MemoryMap {
     buffer: &'static mut [u8],
     map_size: usize,
-    /// Snapshot key required by `ExitBootServices`; allocations invalidate it.
+    /// key identifying the current snapshot
     pub map_key: usize,
-    /// Size in bytes of one descriptor, as reported by firmware.
+    /// Size in bytes of one descriptor. reported by firmware.
     pub descriptor_size: usize,
     pub descriptor_version: u32,
 }
 
-/// Errors that can occur while fetching the memory map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryMapError {
-    /// Firmware's map did not fit the static buffer; `needed` is the size it asked for.
     BufferTooSmall { needed: usize },
-    /// Firmware's `descriptor_size` is smaller than the fields we read.
     DescriptorSizeTooSmall { reported: usize },
-    /// `GetMemoryMap` returned an error status.
     GetMemoryMapFailed(EfiStatus),
 }
 
@@ -58,7 +46,7 @@ impl_error!(MemoryMapError {
 });
 
 impl MemoryMap {
-    /// Claims the static buffer, or returns `None` if already claimed.
+    /// Claims the buffer
     pub fn take() -> Option<Self> {
         if BUFFER_TAKEN.swap(true, Ordering::AcqRel) {
             return None;
@@ -71,7 +59,7 @@ impl MemoryMap {
     /// Calls `GetMemoryMap`, replacing the stored snapshot.
     ///
     /// # Safety
-    /// `boot_services` must be valid (Boot Services not yet exited).
+    /// `boot_services` must be valid
     pub unsafe fn refresh(&mut self, boot_services: *mut EfiBootServices) -> Result<(), MemoryMapError> {
         let mut size = BUFFER_BYTES;
         let mut key = 0usize;
@@ -89,9 +77,9 @@ impl MemoryMap {
             )
         };
 
-        if types::efi_is_error(status) {
+        if efi_is_error(status) {
             return Err(match status {
-                types::EFI_BUFFER_TOO_SMALL => MemoryMapError::BufferTooSmall { needed: size },
+                EFI_BUFFER_TOO_SMALL => MemoryMapError::BufferTooSmall { needed: size },
                 other => MemoryMapError::GetMemoryMapFailed(other),
             });
         }
@@ -110,11 +98,11 @@ impl MemoryMap {
         self.map_size.checked_div(self.descriptor_size).unwrap_or(0)
     }
 
+    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Every descriptor firmware returned, in the order it returned them.
     pub fn entries(&self) -> impl Iterator<Item = EfiMemoryDescriptor> + '_ {
         let stride = self.descriptor_size;
 
@@ -131,56 +119,57 @@ impl MemoryMap {
         })
     }
 
-    /// Writes usable RAM into `out`, sorted and merged, and returns the count.
-    /// Regions that do not fit are dropped.
+    /// Writes free RAM into `out`. Returns how many were written
     ///
-    /// TODO: also reclaim `EfiBootServicesCode/Data` once nothing uses
-    /// them.
-    pub fn fill_usable_regions(&self, out: &mut [PhysRange]) -> usize {
+    /// TODO: also reclaim `EfiBootServicesCode/Data` once nothing uses them.
+    pub fn fill_usable_regions(&self, out: &mut [MemoryRegion], also_free: Option<(u64, u64)>) -> usize {
         let mut written = 0;
-
         for entry in self.entries() {
-            if entry.ty != types::EFI_CONVENTIONAL_MEMORY || entry.number_of_pages == 0 {
+            if entry.ty != EFI_CONVENTIONAL_MEMORY || entry.number_of_pages == 0 {
                 continue;
             }
 
-            let mut range = PhysRange::new(
-                PhysAddr::new(entry.physical_start as usize),
-                entry.number_of_pages as usize * UEFI_PAGE_SIZE,
-            );
+            let mut start = entry.physical_start;
+            let Some(end) = entry.number_of_pages.checked_mul(UEFI_PAGE_SIZE).and_then(|len| start.checked_add(len)) else {
+                continue;
+            };
 
-                    // Reserve the first MiB, including frame 0, from the allocator.
-            if range.end().as_usize() <= LOW_MEMORY_LIMIT {
+            if end <= LOW_MEMORY_LIMIT {
                 continue;
             }
-            if range.start().as_usize() < LOW_MEMORY_LIMIT {
-                range = PhysRange::from_bounds(PhysAddr::new(LOW_MEMORY_LIMIT), range.end());
-            }
+            start = start.max(LOW_MEMORY_LIMIT);
 
-            insert_region(out, &mut written, range);
+            insert_region(out, &mut written, start, end);
         }
 
+        if let Some((start, end)) = also_free {
+            let start = start.next_multiple_of(UEFI_PAGE_SIZE).max(LOW_MEMORY_LIMIT);
+            let end = end & !(UEFI_PAGE_SIZE - 1);
+            if start < end {
+                insert_region(out, &mut written, start, end);
+            }
+        }
         written
     }
 }
 
-/// Inserts `region` into the sorted list, merging overlapping or touching entries.
-fn insert_region(out: &mut [PhysRange], written: &mut usize, region: PhysRange) {
-    let mut start = region.start();
-    let mut end = region.end();
+/// Inserts `[start, end)` into the address-sorted `out[..*written]`. merges with every entry
+/// it overlaps / touches. dropped if touches nothing
+fn insert_region(out: &mut [MemoryRegion], written: &mut usize, mut start: u64, mut end: u64) {
+    let end_of = |r: &MemoryRegion| r.start + r.len;
 
-    // Entries are disjoint and sorted, so touching entries are contiguous.
-    let first = out[..*written].iter().position(|r| r.end() >= start).unwrap_or(*written);
+    // entries are disjoint and sorted, so ends ascend too
+    let first = out[..*written].iter().position(|r| end_of(r) >= start).unwrap_or(*written);
     let mut last = first; // exclusive
-    while last < *written && out[last].start() <= end {
-        start = start.min(out[last].start());
-        end = end.max(out[last].end());
+    while last < *written && out[last].start <= end {
+        start = start.min(out[last].start);
+        end = end.max(end_of(&out[last]));
         last += 1;
     }
-    let merged = PhysRange::from_bounds(start, end);
+    let merged = MemoryRegion { start, len: end - start };
 
     if first == last {
-        // Insert a disjoint region.
+        // touches nothing, a plain insertion.
         if *written == out.len() {
             return;
         }
@@ -188,7 +177,7 @@ fn insert_region(out: &mut [PhysRange], written: &mut usize, region: PhysRange) 
         out[first] = merged;
         *written += 1;
     } else {
-        // Replace `first..last` with the merged entry.
+        // replaces `first..last` with the merged entry.
         out[first] = merged;
         let removed = last - first - 1;
         if removed > 0 {

@@ -1,111 +1,150 @@
-//! UEFI entry point: gathers boot information, exits Boot Services, and hands off to the kernel.
+//! Loader entry point
 
 use core::fmt::Write;
-
-use crate::firmware::uefi::config_table::{self, RsdpError};
-use crate::firmware::uefi::console::ConOut;
-use crate::firmware::uefi::exit::{self, ExitBootServicesError};
-use crate::firmware::uefi::gop;
-use crate::firmware::uefi::memory_map::{MemoryMap, MemoryMapError};
-use crate::firmware::uefi::types::{self, EfiHandle, EfiStatus, EfiSystemTable};
+use core::arch::global_asm;
+use bootproto::{BootHandoff, PixelFormat as WireFormat};
+use super::handoff::paging;
+use super::handoff::stack::{BOOT_STACK, BOOT_STACK_SIZE};
+use crate::arch::cpu;
 use crate::firmware::acpi::AcpiRoot;
-use crate::mem::addr::PhysAddr;
 use crate::firmware::boot_info::{BootInfo, HardwareDescription, RegionList};
-use super::handoff;
-
-/// Color used to prove the GOP framebuffer works before the kernel runs.
-const GOP_SANITY_COLOR: u32 = 0x00_1E_90_FF;
-
-/// UEFI entry point.
-///
-/// # Safety
-/// `system_table` must be the valid table supplied by firmware and remain valid until Boot Services exit.
-#[unsafe(no_mangle)]
-pub unsafe extern "efiapi" fn efi_main(image_handle: EfiHandle, system_table: *mut EfiSystemTable) -> EfiStatus {
-    // SAFETY: firmware hands `efi_main` a valid system table.
-    let system_table_ref = unsafe { &*system_table };
-    let boot_services = system_table_ref.boot_services;
-    // SAFETY: valid until Boot Services exit, which happens below; `out` is
-    // not used afterward.
-    let mut out = unsafe { ConOut::new(system_table_ref.con_out) };
-
-    let _ = writeln!(out, "Dynamix UEFI boot stage reached.");
-
-    let mut boot = BootInfo::empty();
-
-    // --- Framebuffer: GOP, if present. ---
-    // SAFETY: still inside Boot Services.
-    match unsafe { gop::locate_gop(boot_services) } {
-        Ok(fb) => {
-            fb.fill(GOP_SANITY_COLOR);
-            let _ = writeln!(out, "[+] GOP found, framebuffer filled (base={:#x})", fb.base());
-            boot.framebuffer = Some(fb);
-        }
-        Err(e) => {
-            let _ = writeln!(out, "[ ] {}", e.describe());
-        }
-    }
+use crate::firmware::framebuffer::{FirmwareFramebuffer, PixelFormat};
+use crate::mem::addr::{PhysAddr, PhysRange};
 
 
-    // SAFETY: `system_table` is the valid table firmware gave us.
-    match unsafe { config_table::locate_rsdp(system_table) } {
-        Ok(rsdp) => {
-            // SAFETY: firmware identity-maps the RSDP while Boot Services are alive.
-            match unsafe { config_table::check_rsdp(rsdp) } {
-                Ok(revision) => {
-                    let _ = writeln!(out, "[+] RSDP found (addr={:#x}, revision={})", rsdp as usize, revision);
-                    boot.hardware = Some(HardwareDescription::Acpi(AcpiRoot::new(PhysAddr::new(rsdp as usize))));
-                }
-                Err(_) => {
-                    let _ = writeln!(out, "[ ] RSDP at {:#x} is not valid", rsdp as usize);
-                }
+// The ELF entry point
+global_asm!(
+    r#"
+    .section .text.boot,"ax",@progbits
+    .global _start
+    _start:
+        cli
+        cld
+        lea rsp, [rip + {stack} + {stack_size}]
+        xor ebp, ebp
+        call {entry}
+    2:
+        hlt
+        jmp 2b
+    "#,
+    stack = sym BOOT_STACK,
+    stack_size = const BOOT_STACK_SIZE,
+    entry = sym x86_entry,
+);
+
+/// Prints to COM1 with no setup
+struct EarlySerial;
+
+impl Write for EarlySerial {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for byte in s.bytes() {
+            if byte == b'\n' {
+                super::fault::emergency_putc(b'\r');
             }
+            super::fault::emergency_putc(byte);
         }
-        Err(RsdpError::NotFound | RsdpError::Invalid) => {
-            let _ = writeln!(out, "[ ] RSDP not found in configuration table");
-        }
+        Ok(())
     }
-
-    let _ = writeln!(out, "[+] Exiting boot services, falling into the kernel entry point");
-
-    let Some(mut memory_map) = MemoryMap::take() else {
-        let _ = writeln!(out, "[ ] Memory map buffer already in use");
-        return types::EFI_LOAD_ERROR;
-    };
-
-    // SAFETY: `image_handle` is what firmware gave us; Boot Services are still valid.
-    if let Err(e) = unsafe { exit::exit_boot_services(image_handle, boot_services, &mut memory_map) } {
-        // Boot services survive a failed exit, so report and hand the failure
-        // back to firmware instead of falling into the kernel.
-        let status = match e {
-            ExitBootServicesError::MemoryMap(MemoryMapError::GetMemoryMapFailed(status)) | ExitBootServicesError::Exit(status) => {
-                let _ = writeln!(out, "[ ] {} (status {:#x})", describe_exit_error(e), status);
-                status
-            }
-            ExitBootServicesError::MemoryMap(_) => {
-                let _ = writeln!(out, "[ ] {}", describe_exit_error(e));
-                types::EFI_LOAD_ERROR
-            }
-        };
-        return status;
-    }
-
-    // --- From here on there is no firmware console and no boot services. ---
-
-    boot.memory_regions = RegionList::from_fill(|regions| memory_map.fill_usable_regions(regions));
-
-    // SAFETY: interrupts stay masked until the kernel installs its own IDT.
-    unsafe { core::arch::asm!("cli", options(nomem, nostack)) };
-
-    // SAFETY: Boot Services have exited and `boot` is complete.
-    unsafe { handoff::enter_kernel(&mut boot) }
 }
 
-fn describe_exit_error(error: ExitBootServicesError) -> &'static str {
-    match error {
-        ExitBootServicesError::MemoryMap(MemoryMapError::BufferTooSmall { .. }) => "Memory map buffer too small",
-        ExitBootServicesError::MemoryMap(MemoryMapError::DescriptorSizeTooSmall { .. }) => "Memory map descriptor size too small",
-        ExitBootServicesError::MemoryMap(MemoryMapError::GetMemoryMapFailed(_)) => "GetMemoryMap failed",
-        ExitBootServicesError::Exit(_) => "ExitBootServices failed",
+fn early_failure(message: core::fmt::Arguments<'_>) -> ! {
+    let _ = writeln!(EarlySerial, "[!] boot failed: {message}");
+    cpu::hlt_frvr()
+}
+
+/// Rust side of `_start`.
+///
+/// # Safety
+/// Only `_start` calls this, with `handoff` as the loader passed it.
+unsafe extern "C" fn x86_entry(handoff: *const BootHandoff) -> ! {
+    // SAFETY: the loader's contract
+    let handoff = unsafe { handoff.read() };
+
+    if let Err(error) = handoff.validate() {
+        early_failure(format_args!("{error}"));
+    }
+    // The loader linked against a different kernel layout: refuse.
+    if let Err(error) = check_image(&handoff) {
+        early_failure(format_args!("{error}"));
+    }
+
+    let boot = boot_info(&handoff);
+
+    // SAFETY: first and only call
+    crate::boot::store(boot);
+
+    // SAFETY: first and only call
+    match unsafe { paging::prepare(&handoff.kernel) } {
+        Ok(prepared) => {
+            // SAFETY: `prepared` was just built for this image.
+            unsafe { paging::activate(prepared) };
+            // SAFETY: stored above; the boot info is complete.
+            unsafe { crate::boot::enter_kernel() }
+        }
+        Err(error) => {
+            let fb = handoff.framebuffer;
+            if fb.is_present() {
+                paint(&fb, 0x00_FF_00_00);
+            }
+            early_failure(format_args!("cannot set up paging: {error}"))
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ImageMismatch;
+
+impl core::fmt::Display for ImageMismatch {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("the loader's kernel image does not match the one running (link address)")
+    }
+}
+
+fn check_image(handoff: &BootHandoff) -> Result<(), ImageMismatch> {
+    unsafe extern "C" {
+        safe static __kernel_start: u8;
+    }
+    let start = &raw const __kernel_start  as u64;
+    if start == handoff.kernel.virt_base { Ok(()) } else { Err(ImageMismatch) }
+}
+
+/// The arch-neutral view of the handoff.
+fn boot_info(handoff: &BootHandoff) -> BootInfo<'static> {
+    let mut boot = BootInfo::empty();
+
+    boot.memory_regions = RegionList::from_fill(|out| {
+        let mut written = 0;
+        for (slot, region) in out.iter_mut().zip(handoff.memory_regions()) {
+            *slot = PhysRange::new(PhysAddr::new(region.start as usize), region.len as usize);
+            written += 1;
+        }
+        written
+    });
+
+    let fb = &handoff.framebuffer;
+    let format = match fb.format {
+        WireFormat::Rgbx8 => Some(PixelFormat::Rgbx8),
+        WireFormat::Bgrx8 => Some(PixelFormat::Bgrx8),
+        WireFormat::None => None,
+    };
+    if let Some(format) = format {
+        boot.framebuffer = FirmwareFramebuffer::new(fb.base as usize, fb.size as usize, fb.width, fb.height, fb.stride, format);
+    }
+
+    if handoff.rsdp != 0 {
+        boot.hardware = Some(HardwareDescription::Acpi(AcpiRoot::new(PhysAddr::new(handoff.rsdp as usize))));
+    }
+    boot
+}
+
+/// Fills the framebuffer, wherever the loader's tables have it (its physical address).
+fn paint(fb: &bootproto::Framebuffer, color: u32) {
+    let format = match fb.format {
+        WireFormat::Rgbx8 => PixelFormat::Rgbx8,
+        WireFormat::Bgrx8 => PixelFormat::Bgrx8,
+        WireFormat::None => return,
+    };
+    if let Some(fb) = FirmwareFramebuffer::new(fb.base as usize, fb.size as usize, fb.width, fb.height, fb.stride, format) {
+        fb.fill(color);
     }
 }

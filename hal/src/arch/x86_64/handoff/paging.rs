@@ -1,13 +1,12 @@
 //! Boot-time page tables and higher-half transition.
 
-
 use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use super::pe_image::{self, ImageInfo};
-use super::stack;
+use bootproto::KernelImage;
+
+use crate::arch::mmu::{self, KERNEL_VIRT_BASE, MemKind, PagingError};
 use crate::mem::addr::{PhysAddr, PhysRange};
-use crate::arch::mmu::{self, MemKind, PagingError, KERNEL_VIRT_BASE};
 
 const CR4_PGE: u64 = 1 << 7;
 
@@ -17,19 +16,6 @@ static IMAGE_SIZE: AtomicU64 = AtomicU64::new(0);
 /// Result of [`prepare`]: tables are built but not yet loaded.
 pub struct Prepared {
     root: u64,
-    image: ImageInfo,
-}
-
-/// Function [`activate`] ends in, running at its higher-half address on the
-/// higher-half alias of the boot stack.
-pub type HigherHalfEntry = unsafe extern "efiapi" fn() -> !;
-
-/// Size of the kernel image, once prepared.
-pub fn image_size() -> Option<usize> {
-    match IMAGE_BASE.load(Ordering::Acquire) {
-        0 => None,
-        _ => Some(IMAGE_SIZE.load(Ordering::Relaxed) as usize),
-    }
 }
 
 /// Physical range of the kernel image, once prepared.
@@ -48,56 +34,33 @@ pub fn image_range() -> Option<PhysRange> {
 ///
 /// # Safety
 /// Run once on the kernel image as loaded by firmware.
-pub unsafe fn prepare() -> Result<Prepared, PagingError> {
+pub unsafe fn prepare(image: &KernelImage) -> Result<Prepared, PagingError> {
     if mmu::root().is_some() {
         return Err(PagingError::AlreadyInstalled);
     }
 
-    let image = unsafe { pe_image::read_image_info()? };
-
-    unsafe { pe_image::walk_relocations(&image, |_| {})? };
+    if image.virt_base != KERNEL_VIRT_BASE {
+        return Err(PagingError::BadImage);
+    }
+    mmu::set_virt_offset(image.virt_base.wrapping_sub(image.phys_base));
 
     let root = mmu::alloc_table()?;
-    unsafe {
-
-        mmu::map_range(root, image.base, image.base, image.size, MemKind::Normal)?;
-        mmu::map_range(root, KERNEL_VIRT_BASE, image.base, image.size, MemKind::Normal)?;
-    }
+    // SAFETY: `root` was just made by `alloc_table`; the image is the loader's.
+    unsafe { mmu::map_range(root, image.virt_base, image.phys_base, image.size, MemKind::Normal)? };
 
     mmu::install_root(root)?;
     IMAGE_SIZE.store(image.size, Ordering::Relaxed);
-    IMAGE_BASE.store(image.base, Ordering::Release);
-    Ok(Prepared { root, image })
+    IMAGE_BASE.store(image.phys_base, Ordering::Release);
+    Ok(Prepared { root })
 }
 
-/// Loads the prepared tables, relocates the image to the higher half and
-/// continues in `entry` on the higher-half boot stack.
+/// Loads the prepared tables
 ///
 /// # Safety
 /// `prepared` must come from [`prepare`], and `entry` must be a valid higher-half entry point.
-pub unsafe fn activate(prepared: Prepared, entry: HigherHalfEntry) -> ! {
-    let image = prepared.image;
-    let delta = KERNEL_VIRT_BASE.wrapping_sub(image.base);
-
-
+pub unsafe fn activate(prepared: Prepared)  {
+    // SAFETY: upheld by the caller.
     unsafe { load_cr3(prepared.root) };
-
-
-    let _ = unsafe {
-        pe_image::walk_relocations(&image, |address| {
-            let slot = address as *mut u64;
-            slot.write_unaligned(slot.read_unaligned().wrapping_add(delta));
-        })
-    };
-
-    mmu::set_virt_offset(delta);
-
-
-    let entry_va = (entry as usize as u64).wrapping_add(delta);
-    let stack_va = (stack::stack_top() as u64).wrapping_add(delta);
-
-
-    unsafe { stack::call_on_stack(stack_va as usize, entry_va as usize, 0) }
 }
 
 /// Loads `root` into `CR3`, also dropping any global TLB entries firmware's

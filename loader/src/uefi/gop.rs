@@ -1,26 +1,18 @@
-//! Reads the firmware-selected Graphics Output Protocol (GOP) mode.
+//! Graphics Output Protocol
 
-use crate::util::error::impl_error;
 use core::ffi::c_void;
 use core::ptr;
+use bootproto::{Framebuffer, PixelFormat};
+use crate::uefi::{impl_error, types};
+use crate::uefi::types::{EfiBootServices, EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, efi_is_error, EFI_NOT_FOUND, EfiGraphicsOutputProtocol};
 
-use super::types::{self, EfiBootServices, EfiGraphicsOutputProtocol};
-use crate::firmware::framebuffer::{FirmwareFramebuffer, PixelFormat};
-
-/// GOP lookup and mode errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GopError {
-    /// `LocateProtocol` found no GOP.
     NotFound,
-    /// `LocateProtocol` returned an error status other than not-found.
     LocateFailed,
-    /// GOP returned a null `mode` or `mode.info` pointer.
     NullMode,
-    /// GOP has no accessible linear framebuffer.
     NoLinearFramebuffer,
-    /// Unsupported framebuffer bitmask layout.
     UnsupportedPixelFormat,
-    /// Reported geometry exceeds the framebuffer size.
     InconsistentGeometry,
 }
 
@@ -46,20 +38,20 @@ impl GopError {
     }
 }
 
-/// Reads the current GOP mode's framebuffer.
+/// Locates the GOP
 ///
 /// # Safety
-/// `boot_services` must be valid (Boot Services not yet exited).
-pub unsafe fn locate_gop(boot_services: *mut EfiBootServices) -> Result<FirmwareFramebuffer, GopError> {
+/// `boot_services` must be valid
+pub unsafe fn locate_gop(boot_services: *mut EfiBootServices) -> Result<Framebuffer, GopError> {
     let mut interface: *mut c_void = ptr::null_mut();
 
     // SAFETY: upheld by the caller.
     let status = unsafe {
-        ((*boot_services).locate_protocol)(&types::EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, ptr::null_mut(), &mut interface)
+        ((*boot_services).locate_protocol)(&EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, ptr::null_mut(), &mut interface)
     };
 
-    if types::efi_is_error(status) {
-        return Err(if status == types::EFI_NOT_FOUND { GopError::NotFound } else { GopError::LocateFailed });
+    if efi_is_error(status) {
+        return Err(if status == EFI_NOT_FOUND { GopError::NotFound } else { GopError::LocateFailed });
     }
     if interface.is_null() {
         return Err(GopError::NotFound);
@@ -67,17 +59,17 @@ pub unsafe fn locate_gop(boot_services: *mut EfiBootServices) -> Result<Firmware
 
     let gop = interface as *mut EfiGraphicsOutputProtocol;
 
-    // SAFETY: a successful `LocateProtocol` returns a valid protocol interface.
+    // SAFETY: a successful `LocateProtocol` returns valid protocol interface.
     let mode = unsafe { (*gop).mode };
     if mode.is_null() {
         return Err(GopError::NullMode);
     }
-    // SAFETY: checked non-null just above.
+    // SAFETY: checked non-null above.
     let mode = unsafe { &*mode };
     if mode.info.is_null() {
         return Err(GopError::NullMode);
     }
-    // SAFETY: checked non-null just above.
+    // SAFETY: checked non-null above.
     let info = unsafe { &*mode.info };
 
     let format = match info.pixel_format {
@@ -99,13 +91,22 @@ pub unsafe fn locate_gop(boot_services: *mut EfiBootServices) -> Result<Firmware
         return Err(GopError::NoLinearFramebuffer);
     }
 
-    FirmwareFramebuffer::new(
-        base,
-        mode.frame_buffer_size,
-        info.horizontal_resolution,
-        info.vertical_resolution,
-        info.pixels_per_scan_line,
+    let (width, height, stride) = (info.horizontal_resolution, info.vertical_resolution, info.pixels_per_scan_line);
+    if width == 0 || height == 0 || stride < width {
+        return Err(GopError::InconsistentGeometry);
+    }
+    // The last pixel of the last row must lie inside buffer.
+    let last_pixel = (height as u64 - 1) * stride as u64 + width as u64;
+    if last_pixel * 4 > mode.frame_buffer_size as u64 {
+        return Err(GopError::InconsistentGeometry);
+    }
+
+    Ok(Framebuffer {
+        base: base as u64,
+        size: mode.frame_buffer_size as u64,
+        width,
+        height,
+        stride,
         format,
-    )
-    .ok_or(GopError::InconsistentGeometry)
+    })
 }

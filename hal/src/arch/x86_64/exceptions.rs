@@ -224,7 +224,7 @@ impl fmt::Display for Registers<'_> {
 
 /// Reports CPU exceptions, prints breakpoints, and forwards external interrupts.
 #[unsafe(no_mangle)]
-pub extern "efiapi" fn x86_exception_handler(ctx: &mut ExceptionContext) {
+pub extern "C" fn x86_exception_handler(ctx: &mut ExceptionContext) {
     if ctx.vector >= FIRST_EXTERNAL_VECTOR {
         // External interrupt or IPI, not a fault: hand it to the interrupt service.
         crate::runtime::interrupts::handle_interrupt(Some(ctx.vector as u32));

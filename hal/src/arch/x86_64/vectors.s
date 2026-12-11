@@ -1,7 +1,6 @@
-// Normalize exception frames to [vector][error][rip][cs][rflags][rsp][ss].
-// `isr_common` saves GPRs and calls Rust using the Win64 ABI.
+// x86_64 exception and interrupt entry stubs (vectors 0-255).
 
-.section .text.x86_isr,"xr"
+.section .text.x86_isr,"ax",@progbits
 .balign 16
 
 .macro ISR_NOERR vec
@@ -45,16 +44,10 @@ isr_common:
     push r14
     push r15
 
-    // Interrupts can arrive anywhere, so preserve FPU/SSE state around Rust.
     mov rbp, rsp
     and rsp, -16
-    sub rsp, 512
-    fxsave [rsp]
-    mov rcx, rbp
-    sub rsp, 32
+    mov rdi, rbp
     call x86_exception_handler
-    add rsp, 32
-    fxrstor [rsp]
     mov rsp, rbp
 
     pop r15
@@ -75,8 +68,7 @@ isr_common:
     add rsp, 16
     iretq
 
-// Vectors 32-255 share 224 fixed-size stubs; `irq_common` derives the vector
-// from the return address, and Rust computes each gate from the 16-byte stride.
+// Vectors 32-255 (external interrupts, IPIs). 224 identical 16-byte stubs:
 .balign 16
 .global irq_stub_first
 irq_stub_first:
@@ -86,7 +78,6 @@ irq_stub_first:
     .balign 16
 .endr
 
-// Recover the vector from the call return address, preserving the normalized frame.
 irq_common:
     push rax
     push rcx
@@ -100,7 +91,7 @@ irq_common:
     pop rax
     jmp isr_common
 
-.section .rdata,"dr"
+.section .rodata.x86_isr_table,"a",@progbits
 .balign 8
 .global isr_stub_table
 isr_stub_table:

@@ -1,11 +1,33 @@
 #!/bin/zsh
+# shellcheck disable=all
+
+set -e
+
+kernel="$1"
+if [[ -z "$kernel" || ! -f "$kernel" ]]; then
+  kernel=$(ls -t target/x86_64-unknown-none/{release,debug}/dynamix_kernel(N) | head -n 1)
+fi
+if [[ -z "$kernel" || ! -f "$kernel" ]]; then
+  echo "run_x64.sh: no x86_64 kernel found; build it first (cargo build --target x86_64-unknown-none -p kernel)" >&2
+  exit 1
+fi
+
+profile=${kernel:A:h:t}
+target_dir=${kernel:A:h:h:h}
+
+loader_args=(--target x86_64-unknown-uefi -p loader)
+case "$profile" in
+  debug)   ;;
+  release) loader_args+=(--release) ;;
+  *)       loader_args+=(--profile "$profile") ;;
+esac
+
+cargo build "${loader_args[@]}"
 
 mkdir -p esp/EFI/BOOT
-cp "$1" esp/EFI/BOOT/BOOTX64.EFI
+cp "$target_dir/x86_64-unknown-uefi/$profile/dynamix_loader.efi" esp/EFI/BOOT/BOOTX64.EFI
+cp "$kernel" esp/EFI/BOOT/dynamix_kernel.elf
 
-# -no-reboot: a triple fault ends QEMU (with the reason in the -d log) instead
-# of rebooting in a loop. Do NOT add -no-shutdown: it keeps QEMU alive, paused,
-# after the guest powers off, so the `shutdown` command looks like a hang.
 qemu-system-x86_64 \
   -machine q35,smm=off \
   -cpu qemu64 \

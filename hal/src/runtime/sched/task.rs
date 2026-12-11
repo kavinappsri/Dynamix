@@ -44,7 +44,6 @@ impl fmt::Display for TaskId {
 ///    (RUNNING)            RUNNING ──▶ DEAD (exit)
 /// ```
 ///
-
 pub(super) mod state {
     /// Running on a CPU, not waiting.
     pub const RUNNING: u8 = 0;

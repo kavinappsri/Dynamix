@@ -64,21 +64,13 @@ static MAP_LOCK: IrqSpinLock<()> = IrqSpinLock::new(());
 /// Why a paging operation failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PagingError {
-    /// Already installed / initialised.
     AlreadyInstalled,
-    /// Used before the boot tables were installed.
     NotInstalled,
-    /// The static table pool ran out.
     OutOfTableSpace,
-    /// A range lies above the lower half.
     AddressTooHigh,
-    /// An address that must be page aligned was not.
     Misaligned,
-    /// A remap touched memory that is not mapped.
     NotMapped,
-    /// The kernel image headers were not what we expect.
     BadImage,
-    /// Part of the range is already mapped with a different memory type.
     TypeConflict,
 }
 
@@ -89,7 +81,7 @@ impl_error!(PagingError {
     Self::AddressTooHigh => "range lies above the lower half",
     Self::Misaligned => "address is not page aligned",
     Self::NotMapped => "memory is not mapped",
-    Self::BadImage => "unexpected kernel image headers",
+    Self::BadImage => "the loader's kernel image does not match this kernels",
     Self::TypeConflict => "range is already mapped with a different memory type",
 });
 
@@ -109,11 +101,11 @@ impl From<PagingError> for MmuError {
 /// Memory type of a mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemKind {
-    /// Ordinary write-back RAM.
+    /// Ordinary write-back RAM
     Normal,
-    /// Non-cacheable RAM-like memory.
+    /// Non-cacheable RAM-like memory
     NormalNc,
-    /// Registers and other strongly uncacheable memory.
+    /// Registers and other strongly uncacheable memory
     Device,
 }
 
@@ -142,7 +134,7 @@ pub fn root() -> Option<u64> {
     }
 }
 
-/// Installs the PML4 built by `handoff::paging::prepare`.
+/// Records the PML4 built by `handoff::paging::prepare`.
 pub(crate) fn install_root(root: u64) -> Result<(), PagingError> {
     ROOT.compare_exchange(0, root, Ordering::AcqRel, Ordering::Acquire)
         .map(|_| ())

@@ -18,7 +18,9 @@ pub mod selftest;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
-use crate::global::*;
+#[cfg(feature = "selftest")]
+use crate::global::HEAP;
+#[cfg(feature = "selftest")]
 use crate::selftest::{heap_test, irq_test, sched_test, time_test, timer_test, work_test};
 use crate::io::{Broadcast, InputStream, OutputStream, SerialStream, StreamWriter};
 use crate::keyboard::KeyboardStream;
@@ -34,6 +36,7 @@ fn panic(info: &PanicInfo) -> ! {
 }
 
 /// prints a self-test verdict.
+#[cfg(feature = "selftest")]
 fn report_selftest<E: core::fmt::Display>(log: &mut impl Write, name: &str, outcome: Result<(), E>) {
     let _ = match outcome {
         Ok(()) => writeln!(log, "[+] {} self-test passed", name),

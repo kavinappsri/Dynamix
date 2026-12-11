@@ -23,15 +23,12 @@ runner = [
     "scripts/run_armv7.sh"
 ]
 
-[target.x86_64-unknown-uefi]
+[target.x86_64-unknown-none]
 rustflags = [
     "-C",
-    "force-frame-pointers=yes",
-    # The .efi carries no symbols (they are in the .pdb), so have the linker
-    # write a symbol map for scripts/symbolize.py. One file, always matching
-    # the most recent x86_64 build.
+    "link-arg=-Tkernel/asm/x86_64/x86_64_linker.ld",
     "-C",
-    "link-arg=/MAP:target/dynamix_x64.map",
+    "force-frame-pointers=yes",
 ]
 runner = [
     "scripts/run_x64.sh"

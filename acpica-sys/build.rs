@@ -1,24 +1,4 @@
 //! Compiles the vendored ACPICA and generates its Rust bindings.
-//!
-//! Built for every target architecture, like the FDT parser: ACPICA is only
-//! *used* where the firmware hands over ACPI tables, but compiling it
-//! everywhere keeps the code behind it free of `cfg` blocks, and is what a
-//! future ACPI-on-ARM port needs anyway. The linker drops it where nothing
-//! references it (see `-ffunction-sections` below).
-//!
-//! Needs `clang` (compiling for UEFI means COFF objects and the Windows x64
-//! ABI, which gcc cannot produce) and `libclang` for bindgen. Set `CC` /
-//! `CC_<target>` to pick a specific clang, `LIBCLANG_PATH` to pick a specific
-//! libclang.
-//!
-//! The archive is built with `llvm-ar` (found next to the clang, or on PATH)
-//! rather than the host `ar`: Apple's `ar` cannot index COFF objects, which
-//! leaves the archive without a symbol table and the link fails with
-//! "undefined symbol: Acpi...". Set `AR_x86_64_unknown_uefi` to override.
-//!
-//! The source list is every `.c` file in the nine ACPICA component
-//! directories (see scripts/vendor_acpica.sh for what is vendored and why)
-//! minus `SKIP`, plus our own `c/osl_printf.c`.
 
 use std::env;
 use std::fs;
@@ -28,7 +8,7 @@ const COMPONENTS: &[&str] = &[
     "tables", "namespace", "parser", "dispatcher", "executer", "events", "hardware", "resources", "utilities",
 ];
 
-/// Debug-dump helpers; they only compile with ACPI_DEBUG_OUTPUT/ACPI_DEBUGGER.
+/// Debug-dump helpers
 const SKIP: &[&str] = &["rsdump.c", "rsdumpinfo.c"];
 
 /// Defines every ACPICA translation unit (and bindgen) is built with.
@@ -83,22 +63,22 @@ fn build_c(acpica: &Path, manifest: &Path, include_dirs: &[PathBuf]) {
         build.define(define, None);
     }
     build
-        // The kernel is freestanding: no hosted headers/builtins, and no
-        // stack protector (there is no runtime to provide the canary).
+        // The kernel is freestanding
         .flag("-ffreestanding")
         .flag("-fno-stack-protector")
         // Lets the linker drop whatever the kernel never calls.
         .flag("-ffunction-sections")
         .flag("-fdata-sections");
 
-    // Interrupts push onto the current stack, so kernel code must not use the
-    // red zone. It is an x86-64 ABI concept; the AArch64 and Arm ABIs have none.
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
-        build.flag("-mno-red-zone");
+        build
+            .pic(false)
+            .flag("-mno-red-zone")
+            .flag("-mgeneral-regs-only")
+            .flag("-mcmodel=kernel");
     }
 
-    // gcc cannot target UEFI, and `cc` would otherwise pick the system
-    // compiler. An explicit CC still wins.
+    // gcc cannot target UEFI
     let target = env::var("TARGET").unwrap();
     let underscored = target.replace('-', "_");
     let overridden = [format!("CC_{target}"), format!("CC_{underscored}"), "TARGET_CC".to_string(), "CC".to_string()]
@@ -142,7 +122,7 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
     env::split_paths(&paths).map(|dir| dir.join(name)).find(|path| path.is_file())
 }
 
-/// lld-link resolves symbols through the archive's GNU-style symbol table (a
+/// The linker resolves symbols through the archive's GNU-style symbol table (a
 /// first member named "/"). An archive without one (what Apple's `ar` makes
 /// from COFF objects) builds fine and then fails to link with a wall of
 /// "undefined symbol" errors, so refuse it here with the actual reason.
@@ -162,14 +142,8 @@ fn check_archive_index(lib: &Path) {
 }
 
 fn generate_bindings(manifest: &Path, out_dir: &Path, include_dirs: &[PathBuf]) {
-    // The same target the C code is compiled for (cc maps the UEFI targets to
-    // the Windows ones for clang), so struct layouts match.
-    let target = env::var("TARGET").unwrap();
-    let clang_target = if target.contains("uefi") || target.contains("windows") {
-        "x86_64-unknown-windows-gnu".to_string()
-    } else {
-        target
-    };
+    // The same target the C code is compiled for, so struct layouts match.
+    let clang_target = env::var("TARGET").unwrap();
 
     let mut args = vec![format!("--target={clang_target}"), "-ffreestanding".to_string()];
     args.extend(DEFINES.iter().map(|define| format!("-D{define}")));

@@ -3,15 +3,9 @@
 use core::arch::asm;
 use core::fmt::Write;
 
-use super::handoff;
 use super::port::{inb, outb};
-use crate::runtime::fault::{FaultReport, Hex};
+use crate::runtime::fault::{self, FaultReport};
 
-/// Most candidates the stack scan prints.
-const MAX_SCAN_HITS: usize = 48;
-
-/// How much stack the scan looks at.
-const MAX_SCAN_BYTES: usize = 8 * 1024;
 
 /// Writes to COM1 without relying on driver setup.
 pub fn emergency_putc(byte: u8) {
@@ -41,55 +35,10 @@ pub fn current_frame_pointer() -> usize {
 
 /// Executes a permanently undefined instruction.
 pub fn undefined_instruction() {
-    // SAFETY: not safe, on purpose: this is the fault being tested.
+    // SAFETY: not safe on purpose
     unsafe { asm!("ud2") };
 }
 
-/// Prints backtrace lines after the first `n` by scanning for possible return
-/// addresses; stale stack values may also match.
-pub fn backtrace(out: &mut dyn Write, report: &FaultReport<'_>, mut n: usize) {
-    let Some((image_start, image_end)) = handoff::image_bounds() else {
-        let _ = writeln!(out, "  (image bounds not known yet, no stack scan)");
-        return;
-    };
-    let _ = writeln!(out, "  (stack scan: candidates only, nearest call first; may include stale entries)");
-
-    let word = size_of::<usize>();
-    let start = report.stack_hint & !(word - 1);
-    let top = handoff::stack::stack_top();
-    let end = if top >= start && top - start <= MAX_SCAN_BYTES { top } else { start + 2048 };
-
-    let mut hits = 0;
-    let mut at = start;
-    while at < end && hits < MAX_SCAN_HITS {
-        // SAFETY: within the boot stack (or a couple of KiB above the stack
-        // pointer when that is not the boot stack); a bad read is caught by
-        // the fault reporter's re-entry guard.
-        let value = unsafe { (at as *const usize).read() };
-        if follows_call(value, image_start, image_end) {
-            let _ = writeln!(out, "  #{n} {} ?", Hex(value));
-            n += 1;
-            hits += 1;
-        }
-        at += word;
-    }
-}
-
-/// Whether `address` lies inside the image and the bytes just before it are
-/// the end of a `call` instruction, so it could be a return address.
-fn follows_call(address: usize, image_start: usize, image_end: usize) -> bool {
-    // The last 8 bytes before a return address are examined, so all of them
-    // must be inside the image.
-    if address < image_start + 8 || address >= image_end {
-        return false;
-    }
-    // SAFETY: `address - 8 .. address` is inside the mapped kernel image.
-    let b = |back: usize| unsafe { ((address - back) as *const u8).read() };
-
-    b(5) == 0xE8                                      // call rel32
-        || (b(6) == 0xFF && b(5) == 0x15)             // call [rip + disp32]
-        || (b(6) == 0xFF && (b(5) & 0xF8) == 0x90)    // call [reg + disp32]
-        || (b(3) == 0xFF && (b(2) & 0xF8) == 0x50)    // call [reg + disp8]
-        || (b(2) == 0xFF && (b(1) & 0xF8) == 0xD0)    // call reg
-        || (b(3) == 0x41 && b(2) == 0xFF && (b(1) & 0xF8) == 0xD0) // call r8-r15
+pub fn backtrace(out: &mut dyn Write, report: &FaultReport<'_>, n: usize) {
+    fault::walk_frame_chain(out, report, n);
 }
