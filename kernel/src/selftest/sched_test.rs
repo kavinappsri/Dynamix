@@ -1,8 +1,8 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 
-use hal::runtime::sched::{self, WaitQueue};
-use hal::runtime::{timer, work};
+use dx_kcore::runtime::sched::{self, WaitQueue};
+use dx_kcore::runtime::{timer, work};
 
 const PATIENCE: Duration = Duration::from_millis(1500);
 

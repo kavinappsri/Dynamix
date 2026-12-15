@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use hal::device::class::serial::Serial;
+use dx_platform::device::class::serial::Serial;
 
 pub trait OutputStream: Sync {
     /// Writes one byte.
@@ -22,7 +22,7 @@ pub trait InputStream: Sync {
     fn read_byte(&self) -> u8;
 }
 
-/// A HAL serial port as a stream
+/// A serial port as a stream
 #[derive(Clone, Copy)]
 pub struct SerialStream<'a>(pub &'a dyn Serial);
 

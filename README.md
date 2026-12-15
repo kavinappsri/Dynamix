@@ -45,24 +45,4 @@ For ARM targets, you will need some way to flash the kernel into your device's R
 with the linux boot standard. (dtb pointer in the register). However, you will need a serial cable to communicate with the kernel.
 Unless you can write drivers for the screen your device uses.
 
-## Actually understanding what the hell is going on inside the code
 
-Now, here you're a bit on your own. there is a lot of things that go on inside these folders, but the least I can do is
-give you a brief overview
-
-The code is split into 2 crates, `kernel` and `hal`. If you want to change what the program can do with its existing resources, 
-you go to `kernel`, but if you want to change / give the kernel more resources, you go to `hal`. currently, since the 
-program only really has a simple shell and framebuffer, the `hal` crate is the bigger one. 
-
-The sequence is like this  - there is an entrypoint in the code for each architecture it supports (`aarch64-unknown-none`,
-`armv7-none-eabi`, `x86_64-unknown-uefi`), but they mainly can be categorized into 2 types - FDT entry, and ACPI entry. 
-Each entry must do a few things - turn on the mmu, enable some required hardware such as the one for FP, etc..., and 
-most importantly, construct and pass to the kernel a `BootInfo` struct, which contains information like a Device tree,
-reserved memory regions, etc... The kernel can then take that and do what it wants, i.e. make a shell. (ik this isn't
-a kernel is supposed to do, but trust me, I've been working on the `hal` for a bit of time, so the kernel is lacking)
-
-I try to keep a `docs` folder with some useful information about how the code works. Now don't get you're hopes up, 
-because it isn't very likely you will find useful information there. If you're lost, however, something is better than 
-nothing
-
-Beyond that, you're gonna have to look at the source code yourself. Good Luck!

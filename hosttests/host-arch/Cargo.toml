@@ -1,0 +1,12 @@
+[package]
+name = "dx-arch-host"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[lib]
+test = false
+bench = false
+
+[dependencies]
+dx-base = { path = "../../dx-base" }

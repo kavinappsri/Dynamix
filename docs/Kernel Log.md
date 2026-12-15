@@ -19,9 +19,13 @@ the text. The layout is written at the top of the file.
 
 ```rust
 pub fn my_random_fn_so_that_i_dont_get_bombed_by_syntax_errors() {
-  klog::log(Source::Ec, Level::Warn, format_args!("register {reg:#04x} access failed: {err}"));
+  klog::log(&EC_LOG, Level::Warn, format_args!("register {reg:#04x} access failed: {err}"));
 }
 ```
+
+A source is a `static` you declare where you use it (`static EC_LOG: Source = Source::new("ec");`), and it gets its
+record id the first time it logs. `klog::KERNEL` is the kernel's own. Up to 8 sources can be told apart; any more
+are logged as `kernel`.
 
 ACPICA prints one line in several pieces, so there's also `write_fragment`. Every source gets its own line buffer, and a
 record is made when the line ends. The lock is IRQ-safe, so the SCI handler can log. Lines longer than 256 bytes are split
@@ -53,10 +57,10 @@ how many we missed.
 
 Source Code:
 
-[The log](/hal/src/runtime/klog.rs)
+[The log](/dx-kcore/src/runtime/klog.rs)
 
 [dmesg and stats klog](/kernel/src/shell.rs)
 
-[The fault report that prints the tail](/hal/src/runtime/fault.rs)
+[The fault report that prints the tail](/dx-kcore/src/runtime/fault.rs)
 
-[ACPICA's output, forwarded to the log](/hal/src/firmware/acpi/osl/mod.rs)
+[ACPICA's output, forwarded to the log](/dx-acpi/src/osl/mod.rs)

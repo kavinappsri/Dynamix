@@ -1,14 +1,22 @@
 [workspace]
 members = [
     "acpica-sys",
-    "hal",
+    "dx-base",
+    "dx-arch",
+    "dx-kcore",
+    "dx-acpi",
+    "dx-platform",
     "kernel",
     "hosttests",
     "bootproto"
 , "loader"]
 default-members = [
     "acpica-sys",
-    "hal",
+    "dx-base",
+    "dx-arch",
+    "dx-kcore",
+    "dx-acpi",
+    "dx-platform",
     "kernel"
 ]
 resolver = "2"

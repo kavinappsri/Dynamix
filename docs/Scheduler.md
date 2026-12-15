@@ -1,6 +1,6 @@
 # How the Scheduler Works
 
-This file explains the scheduler (`hal/src/runtime/sched`) and how to use it from the rest of the kernel.
+This file explains the scheduler (`dx-kcore/src/runtime/sched`) and how to use it from the rest of the kernel.
 
 Keep in mind that this file may be outdated, so your best information source is the source code.
 
@@ -20,7 +20,7 @@ Keep in mind that this file may be outdated, so your best information source is 
 ## Using it
 
 ```rust
-use hal::runtime::sched::{self, WaitQueue};
+use dx_kcore::runtime::sched::{self, WaitQueue};
 
 pub fn somewhere() {
     // A task
@@ -55,7 +55,7 @@ pub fn somewhere() {
 * Interrupt handlers run on the stack of whatever they interrupted, so task stacks need room for them. The default
   stack is 64 KiB (the work queue's worker gets 128 KiB because ACPICA's interpreter recurses deeply).
 * Every stack has a canary at its bottom, checked on each switch away from the task. A trashed canary panics with the
-  task's name. Real guard pages need an unmap in `mem::mmu` and are still to do.
+  task's name. Real guard pages need an unmap in the MMU backend (`arch::mmu`) and are still to do.
 
 ## Testing
 

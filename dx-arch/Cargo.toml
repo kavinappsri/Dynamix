@@ -1,0 +1,16 @@
+[package]
+name = "dx-arch"
+version = "0.1.5"
+edition = "2024"
+links = "dx_arch"
+build = "build.rs"
+
+[lib]
+test = false
+bench = false
+
+[dependencies]
+dx-base = { path = "../dx-base" }
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+bootproto = { path = "../bootproto" }

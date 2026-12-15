@@ -1,7 +1,7 @@
 //! Keyboard input as a byte stream.
 
-use hal::device::class::keyboard::{KeyCode, KeyEvent, Keyboard};
-use hal::util::sync::IrqSpinLock;
+use dx_platform::device::class::keyboard::{KeyCode, KeyEvent, Keyboard};
+use dx_arch::sync::IrqSpinLock;
 
 use crate::io::InputStream;
 

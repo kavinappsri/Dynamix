@@ -1,0 +1,10 @@
+[package]
+name = "dx-base"
+version = "0.1.5"
+edition = "2024"
+
+[lib]
+test = false
+bench = false
+
+[dependencies]

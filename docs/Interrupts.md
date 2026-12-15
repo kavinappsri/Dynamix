@@ -149,8 +149,10 @@ another critical section.
 
 ## Turning it all on
 
-`interrupts::init(hardware)` finds the interrupt controller and sets it up. The kernel calls it once during boot,
-after the MMU is up. You don't call it from a driver, so you're probably never going to have to worry about it.
+A controller driver registers itself with the controller class when it binds. After the drivers have bound, the
+driver core calls `interrupts::install(controller)` once with the first controller, which sets it up on the boot
+core. You don't call it from a driver, so you're probably never going to have to worry about it. Other cores call
+`interrupts::init_this_cpu()` themselves when they start.
 
 ## Software interrupts
 
@@ -172,7 +174,7 @@ That's more or less exactly what `kernel/src/selftest/irq_test.rs` does. If you 
 
 ## Something went wrong :(
 
-- `IrqError::NoController`: `init` didn't find a controller. On ARM, there's no GIC driver for that device tree (this currently
+- `IrqError::NoController`: no controller driver bound. On ARM, there's no GIC driver for that device tree (this currently
   only supports GICv2). On x86_64, there's no MADT, or no I/O APIC in it.
 - `interrupts::unhandled_count()`: how many interrupts fired on a line with no handler.
 - `interrupts::spurious_count()`: how many times the controller said "nothing is pending" when the CPU got an
@@ -186,7 +188,7 @@ the `InterruptController` kind
 
 The trait is small. It can enable/disable/configure a line, acknowledge the interrupt that's being delivered, and
 signal the end of it. Read `GicV2` to see a full example. Controllers that don't show up in a device tree, like the
-APIC on x86_64, are set up directly by `interrupts::init` instead.
+APIC on x86_64, register themselves from their own init code instead, and the driver core installs them the same way.
 
 ### TODO for this system
 
@@ -199,16 +201,16 @@ These are just notes for myself, you don't need to look at them
 
 That's about it. You're gonna have to look at the code for the rest, here are some links to help
 
-[Interrupt service](/hal/src/runtime/interrupts.rs)
+[Interrupt service](/dx-kcore/src/runtime/interrupts.rs)
 
-[InterruptController](/hal/src/device/class/interrupt_controller.rs)
+[InterruptController](/dx-platform/src/device/class/interrupt_controller.rs)
 
-[IrqSpinLock](/hal/src/util/sync.rs)
+[IrqSpinLock](/dx-arch/src/sync.rs)
 
-[CPU interrupt control](/hal/src/arch/x86_64/cpu.rs)
+[CPU interrupt control](/dx-arch/src/arch/x86_64/cpu.rs)
 
-[GICv2 driver](/hal/src/drivers/arm/gic_v2.rs)
+[GICv2 driver](/dx-platform/src/drivers/arm/gic_v2.rs)
 
-[x86_64 APIC](/hal/src/drivers/x86/apic.rs)
+[x86_64 APIC](/dx-platform/src/drivers/x86/apic.rs)
 
 [Self-test](/kernel/src/selftest/irq_test.rs)

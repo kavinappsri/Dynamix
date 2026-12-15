@@ -17,10 +17,10 @@
 //! This crate is only the *binding*: the vendored C sources are compiled by
 //! `build.rs` and the Rust declarations come from `bindgen`. Everything in it
 //! is `unsafe` and uses ACPICA's own names (`AcpiInitializeSubsystem`,
-//! `ACPI_OBJECT`, ...). The safe, Rust-shaped layer lives in `hal`.
+//! `ACPI_OBJECT`, ...). The safe, Rust-shaped layer lives in `dx-acpi`.
 //!
 //! ACPICA calls *into* the kernel through the OS services layer (`AcpiOs*`);
-//! that layer is `hal::firmware::acpi::osl`, and those functions are
+//! that layer is `dx_acpi::osl`, and those functions are
 //! deliberately not declared here.
 //!
 //! Built for every architecture (see `build.rs`), whether or not the machine

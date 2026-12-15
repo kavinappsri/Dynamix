@@ -1,8 +1,8 @@
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
-use hal::arch::cpu;
-use hal::runtime::interrupts::{self, Irq, IrqStatus};
-use hal::runtime::work::{self, WorkError};
+use dx_arch::arch::cpu;
+use dx_kcore::runtime::interrupts::{self, Irq, IrqStatus};
+use dx_kcore::runtime::work::{self, WorkError};
 
 // each item appends its digit, thus final val shows order
 static LOG: AtomicU32 = AtomicU32::new(0);

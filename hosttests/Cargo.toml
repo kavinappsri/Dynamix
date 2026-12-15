@@ -11,6 +11,10 @@ bench = false
 [features]
 host-tests = []
 
+[dependencies]
+dx-base = { path = "../dx-base" }
+dx-arch = { path = "host-arch", package = "dx-arch-host" }
+
 [[test]]
 name = "addr"
 required-features = ["host-tests"]

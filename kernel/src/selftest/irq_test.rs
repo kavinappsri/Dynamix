@@ -1,7 +1,7 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use hal::arch::cpu;
-use hal::runtime::interrupts::{self, Irq, IrqError, IrqStatus};
+use dx_arch::arch::cpu;
+use dx_kcore::runtime::interrupts::{self, Irq, IrqError, IrqStatus};
 
 const TAG_A: usize = 0xA11C_E000;
 const TAG_B: usize = 0xB0B0_0000;

@@ -1,7 +1,7 @@
 //! Text output on a framebuffer.
 
-use hal::util::sync::IrqSpinLock;
-use hal::device::class::framebuffer::Framebuffer;
+use dx_arch::sync::IrqSpinLock;
+use dx_platform::device::class::framebuffer::Framebuffer;
 
 use crate::font::{self, GLYPH_HEIGHT, GLYPH_WIDTH};
 use crate::io::OutputStream;

@@ -3,7 +3,7 @@
 //! Probably going to be deprecated soon
 
 use core::mem::size_of;
-use hal::device::class::framebuffer::{Framebuffer, FramebufferError};
+use dx_platform::device::class::framebuffer::{Framebuffer, FramebufferError};
 
 const WIDTH: usize = 729;
 const HEIGHT: usize = 228;

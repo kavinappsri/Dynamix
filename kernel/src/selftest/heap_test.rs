@@ -5,8 +5,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use hal::mem::heap::KernelHeap;
-use hal::mem::pmm;
+use dx_kcore::mem::heap::KernelHeap;
+use dx_kcore::mem::pmm;
 
 pub fn run(heap: &KernelHeap) -> Result<(), &'static str> {
     heap.trim();

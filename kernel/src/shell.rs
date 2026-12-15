@@ -6,8 +6,8 @@ use crate::console::Console;
 use crate::logo;
 use crate::global::HEAP;
 
-use hal::device::class::framebuffer::Framebuffer;
-use hal::runtime::fault::{self, CrashKind};
+use dx_platform::device::class::framebuffer::Framebuffer;
+use dx_kcore::runtime::fault::{self, CrashKind};
 
 
 pub enum Command {
@@ -87,7 +87,7 @@ pub fn run(console: &mut Console, display: Option<&dyn Framebuffer>) -> ! {
             }
             Command::Shutdown => {
                 let _ = writeln!(console, "Shutting down... :)");
-                hal::runtime::power::system_off();
+                dx_kcore::runtime::power::system_off();
             }
             Command::Stats => {
                 let Some(service) = args.get(1) else {
@@ -97,7 +97,7 @@ pub fn run(console: &mut Console, display: Option<&dyn Framebuffer>) -> ! {
 
                 match *service {
                     "pmm" => {
-                        match hal::mem::pmm::stats() {
+                        match dx_kcore::mem::pmm::stats() {
                             Ok(stats) => {
                                 let _ = writeln!(console, "Pmm stats:\nfree frames: {}\ntotal frames: {}", stats.frames_free, stats.frames_total);
                             }
@@ -111,16 +111,16 @@ pub fn run(console: &mut Console, display: Option<&dyn Framebuffer>) -> ! {
                         let _ = writeln!(console, "{:#?}", stats);
                     }
                     "work" => {
-                        let _ = writeln!(console, "{:#?}", hal::runtime::work::stats());
+                        let _ = writeln!(console, "{:#?}", dx_kcore::runtime::work::stats());
                     }
                     "sched" => {
-                        let _ = writeln!(console, "{:#?}", hal::runtime::sched::stats());
+                        let _ = writeln!(console, "{:#?}", dx_kcore::runtime::sched::stats());
                     }
                     "timer" => {
-                        let _ = writeln!(console, "{:#?}", hal::runtime::timer::stats());
+                        let _ = writeln!(console, "{:#?}", dx_kcore::runtime::timer::stats());
                     }
                     "klog" => {
-                        let _ = writeln!(console, "{:#?}", hal::runtime::klog::stats());
+                        let _ = writeln!(console, "{:#?}", dx_kcore::runtime::klog::stats());
                     }
                     _ => {
                         let _ = writeln!(console, "Unknown service");
@@ -128,8 +128,8 @@ pub fn run(console: &mut Console, display: Option<&dyn Framebuffer>) -> ! {
                 }
             }
             Command::Lslog => {
-                let dumped = hal::runtime::klog::dump(console, 0);
-                let stats = hal::runtime::klog::stats();
+                let dumped = dx_kcore::runtime::klog::dump(console, 0);
+                let stats = dx_kcore::runtime::klog::stats();
                 if dumped.lost > 0 || stats.dropped > 0 {
                     let _ = writeln!(console, "-- {} older records were overwritten --", stats.dropped);
                 }
@@ -139,34 +139,34 @@ pub fn run(console: &mut Console, display: Option<&dyn Framebuffer>) -> ! {
                     let _ = writeln!(console, "Usage: sleep <milliseconds>");
                     continue;
                 };
-                let start = hal::runtime::timer::now_ns();
-                hal::runtime::timer::sleep(core::time::Duration::from_millis(ms));
-                let elapsed_us = hal::runtime::timer::now_ns().wrapping_sub(start) / 1_000;
+                let start = dx_kcore::runtime::timer::now_ns();
+                dx_kcore::runtime::timer::sleep(core::time::Duration::from_millis(ms));
+                let elapsed_us = dx_kcore::runtime::timer::now_ns().wrapping_sub(start) / 1_000;
                 let _ = writeln!(console, "Slept {}.{:03} ms", elapsed_us / 1_000, elapsed_us % 1_000);
             }
             Command::Uptime => {
-                let ms = hal::runtime::timer::now_ns() / 1_000_000;
+                let ms = dx_kcore::runtime::timer::now_ns() / 1_000_000;
                 let _ = writeln!(console, "Up {}.{:03} s", ms / 1_000, ms % 1_000);
             }
             Command::Lsdev => {
                 // Devices no driver in this kernel knows are left out unless asked for.
                 let all = args.get(1).copied() == Some("all");
-                for device in hal::device::devices() {
+                for device in dx_platform::device::devices() {
                     let state = device.state();
-                    if !all && state == hal::device::State::NoDriver {
+                    if !all && state == dx_platform::device::State::NoDriver {
                         continue;
                     }
                     let _ = write!(console, "{:<28} {}", device.name(), state);
                     if let Ok(resources) = device.resources() {
                         for resource in resources.iter().take(1) {
                             match resource {
-                                hal::device::Resource::Mem(range) => {
+                                dx_platform::device::Resource::Mem(range) => {
                                     let _ = write!(console, ", mem {:#x}", range.start().as_usize());
                                 }
-                                hal::device::Resource::Io(ports) => {
+                                dx_platform::device::Resource::Io(ports) => {
                                     let _ = write!(console, ", io {:#x}", ports.base());
                                 }
-                                hal::device::Resource::Irq(_) => {}
+                                dx_platform::device::Resource::Irq(_) => {}
                             }
                         }
                     }

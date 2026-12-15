@@ -5,7 +5,7 @@ own drivers. Do keep in mind that this doc may be outdated, so your best resourc
 
 ## How it works
 
-When the driver system starts (`hal::device::init`), The first thing it does is enumerate all the devices present.
+When the driver system starts (`dx_platform::device::init`), The first thing it does is enumerate all the devices present.
 The exact way it does this depends on whether it's loaded with the ACPI tables or the FDT, but for either case, it constructs
 a `Device` for each device and appends it to a global registry of items.
 
@@ -38,11 +38,11 @@ impl MyUartDriver {
 That was quick, wasn't it? What we basically have here is a struct for our driver. A driver must be a struct, or else
 it wouldn't be possible to create multiple instances of it.
 
-[`Mmio`](/hal/src/util/mmio.rs) is basically a struct for writing/reading values at an offset from a certain base. You
+[`Mmio`](/dx-base/src/util/mmio.rs) is basically a struct for writing/reading values at an offset from a certain base. You
 aren't required to use it, you could have had `base: usize` instead of `regs: Mmio`, its just that `Mmio` makes things easier.
 
 Now, UART drivers can be used directly by the kernel, so we have to implement a trait for the kernel to communicate with
-the driver. For a uart, this trait it [`Serial`](/hal/src/device/class/serial.rs)
+the driver. For a uart, this trait it [`Serial`](/dx-platform/src/device/class/serial.rs)
 
 ```rust
 use crate::util::mmio::Mmio;
@@ -166,19 +166,19 @@ Yay! You've figured out how the driver system works!
 But have you? As I said, this file may very well be outdated, so you could have been learning the driver system from a hundred
 years ago. There's only one way to find out. Off you go to the source files!
 
-[Driver table and `driver!`](/hal/src/device/driver.rs)
+[Driver table and `driver!`](/dx-platform/src/device/driver.rs)
 
-[Device, resources and probing](/hal/src/device/mod.rs)
+[Device, resources and probing](/dx-platform/src/device/mod.rs)
 
-[Class registries](/hal/src/util/registry.rs)
+[Class registries](/dx-platform/src/device/registry.rs)
 
-[Device tree walker](/hal/src/firmware/dtb.rs)
+[Device tree walker](/dx-base/src/firmware/dtb.rs)
 
-[Mmio](/hal/src/util/mmio.rs)
+[Mmio](/dx-base/src/util/mmio.rs)
 
-[Port](/hal/src/arch/x86_64/port.rs)
+[Port](/dx-arch/src/arch/x86_64/port.rs)
 
-[Serial](/hal/src/device/class/serial.rs)
+[Serial](/dx-platform/src/device/class/serial.rs)
 
-[Example Drivers](/hal/src/drivers/mod.rs)
+[Example Drivers](/dx-platform/src/drivers/mod.rs)
 

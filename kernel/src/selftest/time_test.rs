@@ -1,4 +1,4 @@
-use hal::runtime::timer;
+use dx_kcore::runtime::timer;
 
 const SLOP_NS: u64 = 250_000_000;
 

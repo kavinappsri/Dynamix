@@ -1,0 +1,14 @@
+[package]
+name = "dx-acpi"
+version = "0.1.5"
+edition = "2024"
+
+[lib]
+test = false
+bench = false
+
+[dependencies]
+dx-arch = { path = "../dx-arch" }
+dx-base = { path = "../dx-base" }
+dx-kcore = { path = "../dx-kcore" }
+acpica-sys = { path = "../acpica-sys" }

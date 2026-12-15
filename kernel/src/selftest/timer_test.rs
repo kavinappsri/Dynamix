@@ -1,7 +1,7 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
 
-use hal::runtime::timer;
+use dx_kcore::runtime::timer;
 
 const PATIENCE_NS: u64 = 2_000_000_000;
 

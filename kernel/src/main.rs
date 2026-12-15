@@ -25,14 +25,14 @@ use crate::selftest::{heap_test, irq_test, sched_test, time_test, timer_test, wo
 use crate::io::{Broadcast, InputStream, OutputStream, SerialStream, StreamWriter};
 use crate::keyboard::KeyboardStream;
 use crate::text_display::TextDisplay;
-use hal::device::class::framebuffer::Framebuffer;
-use hal::mem::addr::{PhysAddr, PhysRange};
-use hal::firmware::boot_info::BootInfo;
-use hal::arch::cpu;
+use dx_platform::device::class::framebuffer::Framebuffer;
+use dx_base::mem::addr::{PhysAddr, PhysRange};
+use dx_base::firmware::boot_info::BootInfo;
+use dx_arch::arch::cpu;
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    hal::runtime::fault::panic(info)
+    dx_kcore::runtime::fault::panic(info)
 }
 
 /// prints a self-test verdict.
@@ -44,27 +44,27 @@ fn report_selftest<E: core::fmt::Display>(log: &mut impl Write, name: &str, outc
     };
 }
 
-hal::entry!(kernel_main);
+dx_arch::entry!(kernel_main);
 
 fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
     // exceptions initialized first
-    hal::runtime::fault::init();
+    dx_kcore::runtime::fault::init();
 
-    hal::mem::mmu::init().expect("MMU init failed");
+    dx_arch::arch::mmu::init().expect("MMU init failed");
 
     let hardware = boot_info.hardware.as_ref();
     
     if let Some(fb) = boot_info.framebuffer {
         let window = PhysRange::new(PhysAddr::new(fb.base()), fb.size());
-        if hal::mem::mmu::map_normal_nc(window).is_ok() {
-            hal::runtime::fault::set_framebuffer(fb);
+        if dx_arch::arch::mmu::map_normal_nc(window).is_ok() {
+            dx_kcore::runtime::fault::set_framebuffer(fb);
         }
     }
 
     // physical memory
     let mut reserved = [PhysRange::EMPTY; 2];
     let mut reserved_count = 0;
-    let kernel_image = hal::mem::mmu::kernel_image_range();
+    let kernel_image = dx_arch::arch::mmu::kernel_image_range();
     if !kernel_image.is_empty() {
         reserved[reserved_count] = kernel_image;
         reserved_count += 1;
@@ -74,24 +74,24 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
         reserved_count += 1;
     }
     
-    hal::mem::pmm::init(boot_info.memory_regions.as_slice(), &reserved[..reserved_count])
+    dx_kcore::mem::pmm::init(boot_info.memory_regions.as_slice(), &reserved[..reserved_count])
         .expect("Physical memory manager init failed");
-    hal::runtime::sched::init()
+    dx_kcore::runtime::sched::init()
         .expect("Scheduler init failed");
-    hal::runtime::work::start_worker()
+    dx_kcore::runtime::work::start_worker()
         .expect("Work queue worker failed to start");
 
-    let hardware_init = hardware.map(|hardware| hardware.init());
+    let hardware_init = hardware.map(|hardware| dx_platform::device::load(hardware));
 
     // device initialization
     let device_report = match (hardware, &hardware_init) {
-        (Some(hardware), Some(Ok(()))) => Some(hal::device::init(hardware)),
+        (Some(hardware), Some(Ok(()))) => Some(dx_platform::device::init(hardware)),
         _ => None,
     };
     
-    let uart = hal::device::class::serial::primary().map(SerialStream);
-    let display: Option<&'static dyn Framebuffer> = hal::device::class::framebuffer::primary()
-        .or_else(|| hal::runtime::fault::framebuffer().map(|fb| fb as &'static dyn Framebuffer));
+    let uart = dx_platform::device::class::serial::primary().map(SerialStream);
+    let display: Option<&'static dyn Framebuffer> = dx_platform::device::class::framebuffer::primary()
+        .or_else(|| dx_kcore::runtime::fault::framebuffer().map(|fb| fb as &'static dyn Framebuffer));
     let screen = display.and_then(TextDisplay::new);
 
     let sinks = [
@@ -103,7 +103,7 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
 
     if let (Some(hardware), Some(init)) = (hardware, &hardware_init) {
         let _ = match init {
-            Ok(()) => writeln!(log, "[+] Hardware description ready: {}", hardware),
+            Ok(()) => writeln!(log, "[+] Hardware description ready: {}", dx_platform::device::describe(hardware)),
             Err(err) => writeln!(log, "[!] Hardware description failed: {}", err),
         };
     }
@@ -120,7 +120,7 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
 
     let memory_regions = boot_info.memory_regions.as_slice().len();
     let _ = writeln!(log, "[{}] Memory map: {} regions", if memory_regions > 0 { '+' } else { '!' }, memory_regions);
-    let _ = match hal::mem::pmm::stats() {
+    let _ = match dx_kcore::mem::pmm::stats() {
         Ok(stats) => writeln!(log, "[+] Physical memory: {} of {} frames free", stats.frames_free, stats.frames_total),
         Err(err) => writeln!(log, "[!] Physical memory manager unavailable: {:?}", err),
     };
@@ -131,7 +131,7 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
         report_selftest(&mut log, "Timer", time_test::run());
     }
     
-    if hal::runtime::interrupts::is_ready() {
+    if dx_kcore::runtime::interrupts::is_ready() {
         let _ = writeln!(log, "[+] Interrupt controller ready");
         #[cfg(feature = "selftest")]
         report_selftest(&mut log, "Interrupt", irq_test::run());
@@ -144,14 +144,14 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
 
     #[allow(clippy::collapsible_if)] //false positive
     if let Some(hardware) = hardware {
-        if let Err(err) = hardware.enable() {
+        if let Err(err) = dx_platform::device::enable(hardware) {
             let _ = writeln!(log, "[!] Hardware description enable failed: {}", err);
         }
     }
 
     // interrupt-driven timers
-    if hal::runtime::interrupts::is_ready() {
-        let timers_ready = match hal::runtime::timer::init() {
+    if dx_kcore::runtime::interrupts::is_ready() {
+        let timers_ready = match dx_kcore::runtime::timer::init() {
             Ok(()) => {
                 let _ = writeln!(log, "[+] Interrupt timer ready");
                 true
@@ -170,7 +170,7 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
 
         // From here tasks are preempted
         if timers_ready {
-            match hal::runtime::sched::start() {
+            match dx_kcore::runtime::sched::start() {
                 Ok(()) => {
                     let _ = writeln!(log, "[+] Scheduler running");
                     #[cfg(feature = "selftest")]
@@ -183,14 +183,14 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
         }
     }
 
-    let _ = if hal::runtime::power::is_available() {
+    let _ = if dx_kcore::runtime::power::is_available() {
         writeln!(log, "[+] Power control available")
     } else {
         writeln!(log, "[!] Power control unavailable")
     };
 
 
-    let keyboard = hal::device::class::keyboard::primary().map(KeyboardStream::new);
+    let keyboard = dx_platform::device::class::keyboard::primary().map(KeyboardStream::new);
     let input: Option<&dyn InputStream> = match (&keyboard, &uart) {
         (Some(keyboard), _) => Some(keyboard),
         (None, Some(uart)) => Some(uart),
