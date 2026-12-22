@@ -84,7 +84,8 @@ impl Gate {
 #[repr(C, align(16))]
 struct Idt(UnsafeCell<[Gate; 256]>);
 
-// SAFETY: written once by `init` during single-core boot, read by hardware after.
+// SAFETY: written once by `init` on the boot CPU before any other CPU runs,
+// and only read (by hardware) after.
 unsafe impl Sync for Idt {}
 
 static IDT: Idt = Idt(UnsafeCell::new([Gate::MISSING; 256]));
@@ -130,12 +131,15 @@ const NAMES: [&str; 32] = [
     "reserved (31)",
 ];
 
-/// Installs the GDT, TSS, and IDT once with interrupts masked.
+/// Installs the boot CPU's GDT and TSS, builds the shared IDT, and loads it.
+///
+/// Call once, on the boot CPU, with interrupts masked, before any other CPU
+/// starts. Other CPUs run [`init_this_cpu`].
 pub fn init() {
-    // SAFETY: single core, interrupts masked, higher-half code. The stub table
+    // SAFETY: boot CPU, interrupts masked, higher-half code. The stub table
     // holds relocated (higher-half) addresses by the time we run.
     unsafe {
-        gdt::init();
+        gdt::init_boot();
 
         let idt = &mut *IDT.0.get();
         for (vector, &stub) in isr_stub_table.iter().enumerate() {
@@ -152,12 +156,34 @@ pub fn init() {
             *gate = Gate::new(stub as u64, 0);
         }
 
-        let pointer = DescriptorTablePointer {
-            limit: (core::mem::size_of::<[Gate; 256]>() - 1) as u16,
-            base: idt.as_ptr() as u64,
-        };
-        asm!("lidt [{}]", in(reg) &pointer, options(readonly, nostack, preserves_flags));
+        load_idt();
     }
+}
+
+/// Installs this CPU's own GDT and TSS and the IDT that [`init`] built.
+///
+/// # Safety
+/// Call once on each secondary CPU, with interrupts masked, after the boot
+/// CPU has run [`init`].
+pub unsafe fn init_this_cpu(tables: &'static mut gdt::CpuTables) {
+    // SAFETY: forwarded from the caller; the IDT is complete and read-only.
+    unsafe {
+        tables.load();
+        load_idt();
+    }
+}
+
+/// Points this CPU's IDTR at the shared IDT.
+///
+/// # Safety
+/// The IDT must be fully built.
+unsafe fn load_idt() {
+    let pointer = DescriptorTablePointer {
+        limit: (size_of::<[Gate; 256]>() - 1) as u16,
+        base: IDT.0.get() as u64,
+    };
+    // SAFETY: the pointer describes the live static IDT.
+    unsafe { asm!("lidt [{}]", in(reg) &pointer, options(readonly, nostack, preserves_flags)) };
 }
 
 fn read_cr2() -> u64 {

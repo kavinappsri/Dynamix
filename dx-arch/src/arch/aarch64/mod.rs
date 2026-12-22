@@ -7,5 +7,6 @@ pub mod mmu;
 pub mod smccc;
 pub mod timer;
 pub mod context;
+pub mod smp;
 
 core::arch::global_asm!(include_str!("boot.s"));

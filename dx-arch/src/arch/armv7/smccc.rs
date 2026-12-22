@@ -2,11 +2,13 @@
 
 use core::arch::asm;
 
-/// Calls `function` through the hypervisor conduit; returns `r0`.
+/// Calls `function` with `args` (`r1` to `r3`) through the hypervisor
+/// conduit; returns `r0`.
 ///
 /// # Safety
-/// `function` must be a call the firmware implements, with no arguments.
-pub unsafe fn hvc(function: u32) -> usize {
+/// `function` must be a call the firmware implements, and `args` must be what
+/// it expects 
+pub unsafe fn hvc(function: u32, args: [usize; 3]) -> usize {
     let result: usize;
     // SAFETY: upheld by the caller.
     unsafe {
@@ -14,9 +16,9 @@ pub unsafe fn hvc(function: u32) -> usize {
         ".arch_extension virt",
         "hvc #0",
         inlateout("r0") function as usize => result,
-        lateout("r1") _,
-        lateout("r2") _,
-        lateout("r3") _,
+        inlateout("r1") args[0] => _,
+        inlateout("r2") args[1] => _,
+        inlateout("r3") args[2] => _,
         lateout("r12") _,
         options(nostack),
         );
@@ -24,11 +26,13 @@ pub unsafe fn hvc(function: u32) -> usize {
     result
 }
 
-/// Calls `function` through the secure monitor conduit; returns `r0`.
+/// Calls `function` with `args` (`r1` to `r3`) through the secure monitor
+/// conduit; returns `r0`.
 ///
 /// # Safety
-/// `function` must be a call the firmware implements, with no arguments.
-pub unsafe fn smc(function: u32) -> usize {
+/// `function` must be a call the firmware implements, and `args` must be what
+/// it expects 
+pub unsafe fn smc(function: u32, args: [usize; 3]) -> usize {
     let result: usize;
     // SAFETY: upheld by the caller.
     unsafe {
@@ -36,9 +40,9 @@ pub unsafe fn smc(function: u32) -> usize {
         ".arch_extension sec",
         "smc #0",
         inlateout("r0") function as usize => result,
-        lateout("r1") _,
-        lateout("r2") _,
-        lateout("r3") _,
+        inlateout("r1") args[0] => _,
+        inlateout("r2") args[1] => _,
+        inlateout("r3") args[2] => _,
         lateout("r12") _,
         options(nostack),
         );

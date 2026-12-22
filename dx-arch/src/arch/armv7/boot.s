@@ -96,7 +96,7 @@ _ttbr1_l1_loop:
 
     mov r6, #256
 _ttbr1_l2_loop:
-    /* VA = _kernel_vma_start + offset; PA = runtime physical base + offset. */
+    /* VA = _kernel_vma_start + offset, PA = runtime physical base + offset. */
     orr r12, r3, r0
     str r12, [r8], #4
     add r3, r3, #0x1000
@@ -111,7 +111,7 @@ _ttbr1_l2_loop:
     ldr r0, =0x00000001
     mcr p15, 0, r0, c3, c0, 0      /* DACR */
 
-    /* TTBR0 covers the lower 2 GiB; TTBR1 covers the upper range. */
+    /* TTBR0 covers the lower 2 GiB, TTBR1 covers the upper range. */
     mov r0, #1
     mcr p15, 0, r0, c2, c0, 2      /* TTBCR */
 
@@ -127,6 +127,11 @@ _ttbr1_l2_loop:
     mcr p15, 0, r0, c7, c5, 0      /* ICIALLU (invalidate icache) */
     dsb
     isb
+
+    // Join the coherency domain
+    mrc p15, 0, r0, c1, c0, 1      // ACTLR
+    orr r0, r0, #(1 << 6)          // SMP
+    mcr p15, 0, r0, c1, c0, 1
 
     /* Enable the MMU and instruction/data caches. */
     mrc p15, 0, r0, c1, c0, 0      /* SCTLR */
@@ -183,3 +188,57 @@ bss_done:
 hang:
     wfe
     b hang
+
+
+.section .text.boot, "ax"
+.arm
+.global _secondary_entry
+
+// Entry for CPU's started by firmware
+_secondary_entry:
+    // Supervisor mode with IRQ/FIQ masked.
+    cpsid if, #0x13
+
+    // No per-CPU header yet, the register is undefined out of reset.
+    mov r4, r0
+    mov r0, #0
+    mcr p15, 0, r0, c13, c0, 4     // TPIDRPRW
+
+    // Join the coherency domain
+    mrc p15, 0, r0, c1, c0, 1      // ACTLR
+    orr r0, r0, #(1 << 6)          // SMP
+    mcr p15, 0, r0, c1, c0, 1
+
+    ldmia r4, {{r5-r12}}           // ttbr0, ttbr1, ttbcr, dacr, sctlr, stack_top, entry, cpu_index
+
+    mcr p15, 0, r7, c2, c0, 2      // TTBCR
+    mcr p15, 0, r8, c3, c0, 0      // DACR
+    mcr p15, 0, r5, c2, c0, 0      // TTBR0
+    mcr p15, 0, r6, c2, c0, 1      // TTBR1
+
+    mov r0, #0
+    mcr p15, 0, r0, c8, c7, 0      // TLBIALL
+    mcr p15, 0, r0, c7, c5, 0      // ICIALLU
+    mcr p15, 0, r0, c7, c5, 6      // BPIALL
+    dsb
+    isb
+
+    // Turn the MMU and caches on
+    mcr p15, 0, r9, c1, c0, 0      // SCTLR
+    isb
+
+    mov r0, r10
+    bic r0, r0, #7
+    mov sp, r0
+
+    // Enable SIMD and FP
+    mrc p15, 0, r0, c1, c0, 2
+    orr r0, r0, #(0xF << 20)
+    mcr p15, 0, r0, c1, c0, 2
+    isb
+    mov r0, #(1 << 30)
+    vmsr fpexc, r0
+
+    mov r0, r12                    // cpu_index
+    bx r11
+.ltorg

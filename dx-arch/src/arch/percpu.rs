@@ -49,7 +49,7 @@ impl Default for CpuHeader {
     }
 }
 
-/// Set once the first header is installed.
+/// Set once any CPU has installed its header
 static ONLINE: AtomicBool = AtomicBool::new(false);
 
 /// Runs when a CPU may switch tasks; set by [`set_resched_hook`].
@@ -58,10 +58,9 @@ static RESCHED_HOOK: AtomicPtr<()> = AtomicPtr::new(ptr::null_mut());
 /// Makes `header` this CPU's header and records `id` in it.
 ///
 /// # Safety
-/// Called once on each CPU, with that CPU's own header, before any lock is taken
+/// Call once on each CPU, with that CPU's own header, before any lock is taken
 /// or any other function of this module is used on it. `header` must be the
-/// first field of a `#[repr(C)]` block, because the per-CPU register holds the
-/// block's address.
+/// first field of a `#[repr(C)]` block.
 pub unsafe fn install(header: &'static CpuHeader, id: usize) {
     header.id.store(id as u32, Ordering::Relaxed);
     // SAFETY: `header` is static and the anchor is at its start; the caller
@@ -70,15 +69,16 @@ pub unsafe fn install(header: &'static CpuHeader, id: usize) {
     ONLINE.store(true, Ordering::Release);
 }
 
-/// This CPU's header, or `None` before the first [`install`].
+/// This CPU's header, or `None` until this CPU has run [`install`].
 #[inline]
 pub fn current() -> Option<&'static CpuHeader> {
     if !ONLINE.load(Ordering::Acquire) {
         return None;
     }
-    // SAFETY: `install` ran on the first CPU, and the caller of `install`
-    // promised that every CPU installs its own header before it gets here.
-    Some(unsafe { &*(cpu::percpu_base() as *const CpuHeader) })
+    let base = cpu::percpu_base();
+    // SAFETY: a non-zero register holds the address `install` stored on this
+    // CPU, of a header that is `'static`.
+    (base != 0).then(|| unsafe { &*(base as *const CpuHeader) })
 }
 
 /// Registers the function that switches tasks

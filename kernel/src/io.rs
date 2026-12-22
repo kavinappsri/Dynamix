@@ -1,5 +1,5 @@
 //! Byte streams
-
+//! 
 use core::fmt;
 
 use dx_platform::device::class::serial::Serial;

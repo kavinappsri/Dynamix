@@ -92,6 +92,49 @@ impl<'a> Dtb<'a> {
         count
     }
 
+    /// Fills `out` with the enabled CPUs under `/cpus`. returns how many there are, can be more than
+    /// `out.len()`
+    pub fn cpus(&self, out: &mut [CpuNode<'a>]) -> usize {
+        let mut count = 0;
+        let mut in_cpus = false;
+        let mut address_cells = 1;
+        
+        self.walk(|walked| {
+            let node = walked.node();
+            match walked.depth {
+                1 => {
+                    in_cpus = node.name() == "cpus";
+                    address_cells = node
+                        .property("#address_cells")
+                        .and_then(|cells| cells.as_u32())
+                        .unwrap_or(1);
+                }
+                2 if in_cpus && walked.is_enabled() => {
+                    if node.property("device_type").and_then(|kind| kind.as_str()) != Some("cpu") {
+                        return;
+                    }
+                    let Some(reg) = node.property("reg") else { return };
+                    let id = match address_cells {
+                        1 => reg.as_u32().map(u64::from),
+                        2 => reg.as_u64(),
+                        _ => None,
+                    };
+                    let Some(id) = id else { return };
+                    let enable_method = node
+                        .property("enable-method")
+                        .and_then(|method| method.as_str());
+                    
+                    if let Some(slot) = out.get_mut(count) {
+                        *slot = CpuNode { id, enable_method };
+                    }
+                    count += 1;
+                }
+                _ => {}
+            }
+        });
+        count
+    }
+    
     /// Visits nodes in tree order with translated `reg` information. Does not allocate.
     pub fn walk(&self, mut visit: impl FnMut(&WalkedNode<'_, 'a>)) {
         let slice = self.slice;
@@ -323,6 +366,18 @@ impl<'a> Node<'a> {
             .or_else(|| self.property("linux,phandle"))
             .and_then(|prop| prop.as_u32())
     }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct CpuNode<'a> {
+    /// The node's `reg`. On Arm it holds the CPU's MPIDR affinity fields.
+    pub id: u64,
+    /// How firmware starts the CPU
+    pub enable_method: Option<&'a str>,
+}
+
+impl CpuNode<'_> {
+    pub const EMPTY: Self = Self { id: 0, enable_method: None };
 }
 
 /// A key-value property attached to a [`Node`].

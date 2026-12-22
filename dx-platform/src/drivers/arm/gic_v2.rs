@@ -4,11 +4,14 @@
 use crate::driver;
 use crate::device::driver::{Match, ProbeError};
 use crate::device::class::interrupt_controller::{
-    self, Claim, CpuId, InterruptController, Irq, IrqError, IrqSpec, Polarity, Trigger,
+    self, Claim, CpuId, InterruptController, IpiTarget, Irq, IrqError, IrqSpec, Polarity, Trigger,
 };
 use crate::device::Device;
 use dx_base::util::mmio::Mmio;
+use dx_arch::arch::percpu;
 use dx_arch::sync::IrqSpinLock;
+use dx_base::util::irq::MAX_CPUS;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 // Distributor registers
 const GICD_CTLR: usize = 0x000;
@@ -42,9 +45,43 @@ pub struct GicV2 {
     irq_count: u32,
     /// Serializes read-modify-write access to configuration and target registers.
     rmw: IrqSpinLock<()>,
+    /// Each online CPU's CPU-interface bit, as the target registers and
+    /// `GICD_SGIR` name it, indexed by logical CPU number. Zero while offline.
+    cpu_targets: [AtomicU8; MAX_CPUS],
+}
+
+/// cores a software-generated interrupt goes to (`GICD_SGIR` bits 25:24).
+#[derive(Clone, Copy)]
+enum SgiFilter {
+    /// The CPU-interface bits in the list.
+    List(u8),
+    AllOthers,
+    SelfOnly,
 }
 
 impl GicV2 {
+    /// The CPU-interface bit of an online CPU.
+    fn target_mask(&self, cpu: CpuId) -> Result<u8, IrqError> {
+        let slot = self.cpu_targets.get(cpu.index()).ok_or(IrqError::OutOfRange)?;
+        match slot.load(Ordering::Acquire) {
+            0 => Err(IrqError::CpuOffline),
+            mask => Ok(mask),
+        }
+    }
+
+    fn send_sgi(&self, irq: Irq, filter: SgiFilter) -> Result<(), IrqError> {
+        if irq.0 >= SGI_COUNT {
+            return Err(IrqError::Unsupported);
+        }
+        let (filter, list) = match filter {
+            SgiFilter::List(mask) => (0b00, mask),
+            SgiFilter::AllOthers => (0b01, 0),
+            SgiFilter::SelfOnly => (0b10, 0),
+        };
+        self.distributor.write32(GICD_SGIR, filter << 24 | (list as u32) << 16 | irq.0);
+        Ok(())
+    }
+
     fn check(&self, irq: Irq) -> Result<u32, IrqError> {
         if irq.0 >= self.irq_count {
             Err(IrqError::OutOfRange)
@@ -89,6 +126,13 @@ impl InterruptController for GicV2 {
 
     fn init_this_cpu(&self) -> Result<(), IrqError> {
         let d = self.distributor;
+        // The SGI/PPI target registers read back this core's own interface
+        // bit. Secondary cores have installed their per-CPU header by now;
+        // the boot core may not have, and is CPU 0.
+        let cpu = percpu::current().map_or(0, |header| header.id());
+        let slot = self.cpu_targets.get(cpu).ok_or(IrqError::OutOfRange)?;
+        slot.store(d.read32(GICD_ITARGETSR) as u8, Ordering::Release);
+
         // SGI/PPI registers are banked per core.
         d.write32(GICD_ICENABLER, u32::MAX);
         for word in 0..(FIRST_SPI as usize / 4) {
@@ -160,15 +204,16 @@ impl InterruptController for GicV2 {
 
     fn set_affinity(&self, irq: Irq, cpu: CpuId) -> Result<(), IrqError> {
         let id = self.check(irq)?;
-        // Only SPIs are routable, and the target list supports eight cores.
-        if id < FIRST_SPI || cpu.0 >= 8 {
+        // Only SPIs are routable.
+        if id < FIRST_SPI {
             return Err(IrqError::Unsupported);
         }
+        let target = self.target_mask(cpu)?;
 
         let _guard = self.rmw.lock();
         let reg = GICD_ITARGETSR + (id as usize & !3);
         let shift = (id & 3) * 8;
-        let value = self.distributor.read32(reg) & !(0xFF << shift) | (1 << cpu.0) << shift;
+        let value = self.distributor.read32(reg) & !(0xFF << shift) | (target as u32) << shift;
         self.distributor.write32(reg, value);
         Ok(())
     }
@@ -190,12 +235,15 @@ impl InterruptController for GicV2 {
     }
 
     fn raise_self(&self, irq: Irq) -> Result<(), IrqError> {
-        if irq.0 >= SGI_COUNT {
-            return Err(IrqError::Unsupported);
-        }
-        // TargetListFilter 0b10 targets only this core.
-        self.distributor.write32(GICD_SGIR, (0b10 << 24) | irq.0);
-        Ok(())
+        self.send_sgi(irq, SgiFilter::SelfOnly)
+    }
+
+    fn raise_on(&self, irq: Irq, target: IpiTarget) -> Result<(), IrqError> {
+        let filter = match target {
+            IpiTarget::Cpu(cpu) => SgiFilter::List(self.target_mask(cpu)?),
+            IpiTarget::AllOthers => SgiFilter::AllOthers,
+        };
+        self.send_sgi(irq, filter)
     }
 }
 
@@ -207,7 +255,13 @@ fn probe(dev: &'static Device) -> Result<(), ProbeError> {
     let typer = distributor.read32(GICD_TYPER);
     let irq_count = (((typer & 0x1F) + 1) * 32).min(FIRST_SPECIAL_ID);
 
-    let gic = GicV2 { distributor, cpu_interface, irq_count, rmw: IrqSpinLock::new(()) };
+    let gic = GicV2 {
+        distributor,
+        cpu_interface,
+        irq_count,
+        rmw: IrqSpinLock::new(()),
+        cpu_targets: [const { AtomicU8::new(0) }; MAX_CPUS],
+    };
     gic.init_distributor();
     interrupt_controller::register(dev, gic);
     Ok(())

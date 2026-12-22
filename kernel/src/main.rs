@@ -27,8 +27,9 @@ use crate::keyboard::KeyboardStream;
 use crate::text_display::TextDisplay;
 use dx_platform::device::class::framebuffer::Framebuffer;
 use dx_base::mem::addr::{PhysAddr, PhysRange};
-use dx_base::firmware::boot_info::BootInfo;
+use dx_base::firmware::boot_info::{BootInfo, HardwareDescription};
 use dx_arch::arch::cpu;
+use dx_base::util::irq::MAX_CPUS;
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
@@ -42,6 +43,22 @@ fn report_selftest<E: core::fmt::Display>(log: &mut impl Write, name: &str, outc
         Ok(()) => writeln!(log, "[+] {} self-test passed", name),
         Err(why) => writeln!(log, "[!] {} self-test failed: {}", name, why),
     };
+}
+
+fn start_smp(hardware: Option<&HardwareDescription<'_>>, log: &mut impl Write) {
+    let Some(hardware) = hardware else { return };
+
+    let mut hw_ids = [0u64; MAX_CPUS];
+    let count = dx_platform::cpus::startable_hardware_ids(hardware, &mut hw_ids).min(MAX_CPUS);
+    if count <= 1 { return };
+    match dx_kcore::runtime::smp::start_cpus(&hw_ids[..count]) {
+        Ok(started) => {
+            let _ = writeln!(log, "[+] CPUs online: {}", started + 1);
+        }
+        Err(err) => {
+            let _ = writeln!(log, "[!] Secondary CPUs not started: {err}");
+        }
+    }
 }
 
 dx_arch::entry!(kernel_main);
@@ -161,6 +178,10 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
                 false
             }
         };
+
+        if let Err(err) = dx_kcore::runtime::ipi::init() {
+            let _ = writeln!(log, "[!] Inter-processor interrupts unavailable: {err}");
+        }
         cpu::irq_enable();
 
         #[cfg(feature = "selftest")]
@@ -175,6 +196,8 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
                     let _ = writeln!(log, "[+] Scheduler running");
                     #[cfg(feature = "selftest")]
                     report_selftest(&mut log, "Scheduler", sched_test::run());
+
+                    start_smp(hardware, &mut log);
                 }
                 Err(err) => {
                     let _ = writeln!(log, "[!] Scheduler not started: {err}");

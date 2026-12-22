@@ -29,8 +29,9 @@ use x86_64 as current;
 
 pub mod percpu;
 pub mod trap;
+pub mod smp_types;
 
-pub use current::{context, cpu, exceptions, fault, mmu, timer};
+pub use current::{context, cpu, exceptions, fault, mmu, smp, timer};
 
 #[cfg(target_arch = "x86_64")]
 pub use current::port;

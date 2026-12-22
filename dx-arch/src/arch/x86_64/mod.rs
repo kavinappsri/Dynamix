@@ -8,6 +8,7 @@ pub mod port;
 pub mod timer;
 
 mod entry;
-mod gdt;
+pub mod gdt;
 mod handoff;
 pub mod context;
+pub mod smp;

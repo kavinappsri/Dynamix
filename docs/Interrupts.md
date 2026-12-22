@@ -172,6 +172,18 @@ pub fn my_random_fn_so_that_i_dont_get_bombed_by_syntax_errors() -> Result<(),Ir
 That's more or less exactly what `kernel/src/selftest/irq_test.rs` does. If you ever think you broke interrupts, flip
 `DEV_IRQ_SELFTEST` in `main.rs` and look at what it says.
 
+### Other cores
+
+`interrupts::raise_on(irq, IpiTarget::Cpu(id))` (or `IpiTarget::AllOthers`) triggers the interrupt on other cores. The
+target has to have run `init_this_cpu()`, which is also how the controller learns how to reach it (the GIC records the
+core's CPU interface bit, and the APIC its APIC id). Asking for a core that isn't up gives `IrqError::CpuOffline`.
+
+The kernel uses the last three software interrupts itself, through `runtime::ipi`: waking a core to reschedule, stopping
+every other core when something fatal happens, and invalidating TLB entries on x86_64 (`invlpg` only reaches the core
+that runs it, the ARM maintenance instructions we use already reach all of them). Every core has to enable those lines for
+itself with `ipi::init_this_cpu()`, since the enable bits for software and private interrupts are per core on the GIC.
+Don't use software interrupts 13 to 15 for your own things.
+
 ## Something went wrong :(
 
 - `IrqError::NoController`: no controller driver bound. On ARM, there's no GIC driver for that device tree (this currently
@@ -194,7 +206,6 @@ APIC on x86_64, register themselves from their own init code instead, and the dr
 
 These are just notes for myself, you don't need to look at them
 
-- No timer interrupts.
 - Every interrupt is sent to the boot core. `set_affinity` works on the GIC, not on x86_64.
 - No MSI / MSI-X, after PCIe.
 - GICv3 isn't supported, only GICv2.

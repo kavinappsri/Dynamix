@@ -16,6 +16,7 @@ qemu-system-aarch64 \
   "${DEBUG_ARGS[@]}" \
   -machine virt \
   -cpu cortex-a72 \
+  -smp "${DYNAMIX_CPUS:-4}" \
   -device ramfb \
   -device virtio-keyboard-device \
   -serial stdio \

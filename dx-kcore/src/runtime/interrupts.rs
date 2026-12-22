@@ -4,7 +4,7 @@ use alloc::boxed::Box;
 use core::sync::atomic::{AtomicPtr, AtomicU16, AtomicU32, Ordering};
 use core::ptr;
 
-pub use dx_base::util::irq::{Claim, CpuId, Irq, IrqConfig, IrqError, IrqSpec, Polarity, Trigger};
+pub use dx_base::util::irq::{Claim, CpuId, IpiTarget, Irq, IrqConfig, IrqError, IrqSpec, Polarity, Trigger};
 use crate::runtime::sched;
 use dx_arch::sync::{IrqSpinLock, StaticCell};
 
@@ -62,6 +62,12 @@ pub trait InterruptController: Sync {
 
     /// Triggers the software interrupt `irq` on the calling core.
     fn raise_self(&self, irq: Irq) -> Result<(), IrqError>;
+
+    /// Triggers the software interrupt `irq` on other cores. The target must
+    /// have run [`InterruptController::init_this_cpu`].
+    fn raise_on(&self, _irq: Irq, _target: IpiTarget) -> Result<(), IrqError> {
+        Err(IrqError::Unsupported)
+    }
 }
 
 /// Number of interrupt lines the handler table can hold.
@@ -277,6 +283,13 @@ pub fn software_irq(n: u8) -> Option<Irq> {
 pub fn raise_self(irq: Irq) -> Result<(), IrqError> {
     check_range(irq)?;
     controller()?.raise_self(irq)
+}
+
+/// Triggers `irq` on `target`. The line must be enabled on that core, and the
+/// target online.
+pub fn raise_on(irq: Irq, target: IpiTarget) -> Result<(), IrqError> {
+    check_range(irq)?;
+    controller()?.raise_on(irq, target)
 }
 
 /// Returns the wiring for legacy ISA line `line` (0..16), including firmware

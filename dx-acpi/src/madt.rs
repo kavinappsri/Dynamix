@@ -53,6 +53,28 @@ impl Madt {
         self.flags & MADT_PCAT_COMPAT != 0
     }
 
+    pub fn cpu_apic_ids(&self, out: &mut [u32]) -> usize {
+        const ENABLED: u32 = 1 << 0;
+        const ONLINE_CAPABLE: u32 = 1 << 1;
+
+        let mut count = 0;
+        for entry in self.entries() {
+            let (apic_id, flags) = match entry {
+                MadtEntry::LocalApic { apic_id, flags, .. } => (u32::from(apic_id), flags),
+                MadtEntry::LocalX2Apic {apic_id, flags, ..} => (apic_id, flags),
+                _ => continue
+            };
+            if flags & (ENABLED | ONLINE_CAPABLE) == 0 {
+                continue
+            }
+            if let Some(slot) = out.get_mut(count) {
+                *slot = apic_id
+            }
+            count += 1;
+        }
+        count
+    }
+
     /// Entries after the fixed part, in table order. Stops at a malformed entry.
     pub fn entries(&self) -> MadtEntries<'_> {
         MadtEntries { bytes: self.table.bytes(), offset: size_of::<sys::ACPI_TABLE_MADT>() }

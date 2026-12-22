@@ -16,6 +16,8 @@ use core::time::Duration;
 
 use dx_arch::arch::percpu::PreemptGuard;
 use dx_arch::arch::{self, cpu};
+use crate::runtime::interrupts::CpuId;
+use crate::runtime::ipi;
 use crate::runtime::timer::{self, TimerError};
 use percpu::{this_cpu, CPUS};
 use task::state;
@@ -131,6 +133,39 @@ fn init_boot_cpu() -> Result<(), SpawnError> {
     ONLINE_CPUS.store(1, Ordering::Release);
     READY.store(true, Ordering::Release);
     Ok(())
+}
+
+/// Sets up scheduler state for the calling CPU, number `id`
+pub fn attach_cpu(id: usize) {
+    assert!(READY.load(Ordering::Acquire), "CPU attached before scheduler is online");
+    assert!(id == ONLINE_CPUS.load(Ordering::Acquire) && id < MAX_CPUS, "CPU's must be attached in order");
+
+    let idle = Task::adopt_idle(alloc_id(), &alloc::format!("idle/{id}"));
+
+    // SAFETY: once, on this CPU, before any other scheduler code runs on it.
+    let here = unsafe { percpu::install(id) };
+    {
+        let mut rq = here.rq.lock();
+        rq.running = Some(Arc::clone(&idle));
+        rq.idle = Some(Arc::clone(&idle));
+    }
+    here.current.store(Arc::as_ptr(&idle) as *mut Task, Ordering::Release);
+    here.idle.store(true, Ordering::Relaxed);
+    here.slice_start_ns.store(timer::now_ns(), Ordering::Relaxed);
+}
+
+/// Brings calling CPU into scheduling
+pub fn run_cpu() -> ! {
+    let here = this_cpu();
+    // room for every existing task first, then become visible,
+    // then top up for tasks that were spawned in between
+    here.rq.lock().reserve_for(LIVE_TASKS.load(Ordering::Acquire));
+    here.online.store(true, Ordering::Release);
+    ONLINE_CPUS.fetch_add(1, Ordering::AcqRel);
+    here.rq.lock().reserve_for(LIVE_TASKS.load(Ordering::Acquire));
+
+    idle_main();
+    unreachable!("idle loop returned");
 }
 
 /// Starts preemptive scheduling on the boot CPU.
@@ -391,20 +426,41 @@ pub(crate) fn wake(task: &Arc<Task>) -> bool {
     woke
 }
 
-/// Selects a CPU for a newly runnable task.
+/// Selects a CPU for a newly runnable task
+/// 
+/// Prefers the least loaded one it may run
+/// on, or its previous CPU (for cache locality) if that is no busier
 fn select_cpu(task: &Task) -> usize {
     let online = ONLINE_CPUS.load(Ordering::Acquire).max(1);
     let allowed = task.affinity.load(Ordering::Relaxed);
     let last = task.last_cpu.load(Ordering::Relaxed) as usize;
-    // Prefer the last CPU for cache locality; otherwise choose the first allowed.
-    if last < online && allowed & (1u64 << last) != 0 {
-        return last;
+
+    // Waiting tasks, plus the one running unless that is the idle task.
+    let load = |id: usize| {
+        let cpu = &CPUS[id];
+        cpu.nr_ready.load(Ordering::Relaxed) as usize + usize::from(!cpu.idle.load(Ordering::Relaxed))
+    };
+    let Some(least_loaded) = (0..online).filter(|&id| allowed & (1u64 << id) != 0).min_by_key(|&id| load(id)) else {
+        // The task may only run on CPUs that are not online.
+        return 0;
+    };
+    if last < online && allowed & (1u64 << last) != 0 && load(last) <= load(least_loaded) {
+        last
+    } else {
+        least_loaded
     }
-    (0..online).find(|&id| allowed & (1u64 << id) != 0).unwrap_or(0)
+}
+
+/// The number of CPUs the scheduler runs on.
+pub fn online_cpus() -> usize {
+    ONLINE_CPUS.load(Ordering::Acquire)
 }
 
 /// Queues a ready task and requests a reschedule.
 fn make_ready(task: &Arc<Task>) {
+    // Stay on this CPU while comparing it to the target, so that a task that
+    // migrates in between cannot skip the kick that the new CPU needs.
+    let _preempt = PreemptGuard::new();
     let target = select_cpu(task);
     let here = &CPUS[target];
     {
@@ -413,8 +469,12 @@ fn make_ready(task: &Arc<Task>) {
         rq.ready.push_back(Arc::clone(task));
         here.nr_ready.fetch_add(1, Ordering::Relaxed);
     }
-    // The target CPU checks this at its next interrupt or tick.
     here.hdr.need_resched.store(true, Ordering::Release);
+    if target != cpu_id() {
+        // Wake the CPU now, even if it is idle. If the IPI cannot be sent,
+        // it still notices the flag at its next tick.
+        let _ = ipi::reschedule(CpuId(target as u32));
+    }
 }
 
 
@@ -504,6 +564,7 @@ fn schedule_irqs_off() {
 
     let contended = !rq.ready.is_empty();
     let next_is_idle = next.is_idle;
+    here.idle.store(next_is_idle, Ordering::Relaxed);
 
     if Arc::ptr_eq(&next, &prev) {
         // Nothing else to run.

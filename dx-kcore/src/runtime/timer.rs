@@ -1,7 +1,4 @@
 //! Clock, delays, and interrupt-driven timers.
-//!
-//! [`sleep`] blocks when possible and otherwise busy-waits. Timer callbacks
-//! run in interrupt context. The timer table currently supports only the boot core.
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -10,9 +7,11 @@ use core::time::Duration;
 
 use dx_base::util::error::impl_error;
 
+use dx_arch::arch::percpu::{self, PreemptGuard};
 use dx_arch::arch::{self, cpu};
 use crate::runtime::interrupts::{self, Irq, IrqError, IrqStatus};
 use dx_arch::sync::{IrqSpinLock, StaticCell};
+use dx_base::util::irq::MAX_CPUS;
 
 /// One-shot timer for a free-running clock.
 pub trait EventTimer: Sync {
@@ -20,10 +19,13 @@ pub trait EventTimer: Sync {
     /// Called by [`crate::runtime::timer::init`] after interrupts are ready.
     fn init(&self) -> Option<Irq>;
 
-    /// Replaces the current deadline; a past deadline fires immediately.
+    /// Prepares the calling CPU's own copy of the timer,
+    fn init_this_cpu(&self) {}
+
+    /// Replaces the calling CPU's deadline; a past deadline fires immediately.
     fn arm(&self, deadline_ns: u64);
 
-    /// Stops the timer and clears its interrupt.
+    /// Stops the calling CPU's timer and clears its interrupt.
     fn disarm(&self);
 }
 
@@ -40,18 +42,20 @@ fn event_source() -> Option<&'static dyn EventTimer> {
     EVENT_SOURCE.get().copied()
 }
 
-/// Maximum number of timers that can be pending at once.
+/// Maximum number of timers that can be pending at once on each CPU.
 pub const MAX_TIMERS: usize = 128;
 
 /// Callback invoked when a timer expires. Runs in interrupt context.
 type Callback = Box<dyn FnMut() + Send + 'static>;
 
-/// Identifies a pending timer; pass it to [`cancel`].
+/// Identifies a pending timer; pass it to [`cancel`] (from any CPU).
 ///
 /// The handle becomes stale when a one-shot timer fires or the timer is
 /// canceled. Calling [`cancel`] with a stale handle is harmless.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TimerHandle {
+    /// The CPU whose table holds the timer.
+    cpu: u8,
     slot: u16,
     generation: u32,
 }
@@ -66,7 +70,7 @@ pub enum TimerError {
     NoInterruptController,
     /// This machine has no usable event timer.
     NoEventSource,
-    /// [`MAX_TIMERS`] timers are already pending.
+    /// [`MAX_TIMERS`] timers are already pending on this CPU.
     Full,
     /// A periodic timer needs an interval greater than zero.
     InvalidInterval,
@@ -134,11 +138,12 @@ struct Expired {
     periodic: bool,
 }
 
-const NOT_ARMED: u64 = u64::MAX;
-
+/// One CPU's timers and the state of its hardware timer. Everything is zero
+/// when empty, so the tables live in `.bss`.
 struct Table {
     entries: [Entry; MAX_TIMERS],
-    /// Hardware deadline, or [`NOT_ARMED`] when disarmed.
+    /// Whether the hardware is armed, for the deadline in `armed_for`.
+    armed: bool,
     armed_for: u64,
     next_generation: u32,
     scheduled: u64,
@@ -153,7 +158,8 @@ impl Table {
     const fn new() -> Self {
         Self {
             entries: [const { Entry::EMPTY }; MAX_TIMERS],
-            armed_for: NOT_ARMED,
+            armed: false,
+            armed_for: 0,
             next_generation: 0,
             scheduled: 0,
             fired: 0,
@@ -164,7 +170,7 @@ impl Table {
         }
     }
 
-    fn insert(&mut self, deadline_ns: u64, interval_ns: u64, callback: Callback) -> Result<TimerHandle, (TimerError, Callback)> {
+    fn insert(&mut self, cpu: usize, deadline_ns: u64, interval_ns: u64, callback: Callback) -> Result<TimerHandle, (TimerError, Callback)> {
         let Some(slot) = self.entries.iter().position(|entry| !entry.active) else {
             self.rejected += 1;
             return Err((TimerError::Full, callback));
@@ -178,7 +184,7 @@ impl Table {
             generation: self.next_generation,
         };
         self.scheduled += 1;
-        Ok(TimerHandle { slot: slot as u16, generation: self.next_generation })
+        Ok(TimerHandle { cpu: cpu as u8, slot: slot as u16, generation: self.next_generation })
     }
 
     fn earliest(&self) -> Option<u64> {
@@ -189,17 +195,20 @@ impl Table {
         self.entries.iter().filter(|entry| entry.active).count()
     }
 
+    /// Points the hardware at the earliest deadline. Only the CPU that owns
+    /// the table may call this: it programs that CPU's own timer.
     fn sync_hardware(&mut self) {
         match self.earliest() {
-            Some(deadline) if deadline != self.armed_for => {
+            Some(deadline) if !self.armed || deadline != self.armed_for => {
                 backend::arm(deadline);
+                self.armed = true;
                 self.armed_for = deadline;
             }
             Some(_) => {}
             None => {
-                if self.armed_for != NOT_ARMED {
+                if self.armed {
                     backend::disarm();
-                    self.armed_for = NOT_ARMED;
+                    self.armed = false;
                 }
             }
         }
@@ -249,11 +258,21 @@ impl Table {
     }
 }
 
-static TABLE: IrqSpinLock<Table> = IrqSpinLock::new(Table::new());
+/// Indexed by CPU number.
+static TABLES: [IrqSpinLock<Table>; MAX_CPUS] = [const { IrqSpinLock::new(Table::new()) }; MAX_CPUS];
 static READY: AtomicBool = AtomicBool::new(false);
+/// The timer interrupt line, which every CPU enables for itself. Set once.
+static TIMER_IRQ: StaticCell<Irq> = StaticCell::uninit();
 
-/// Initializes the event timer and registers its interrupt. Requires an
-/// interrupt controller; enable CPU interrupts before timers can fire.
+/// The calling CPU. In a preemptible context it is only stable while a
+/// [`PreemptGuard`] is held.
+fn this_cpu() -> usize {
+    percpu::current().map_or(0, |header| header.id())
+}
+
+/// Initializes the event timer and registers its interrupt on the boot CPU.
+/// Requires an interrupt controller; enable CPU interrupts before timers can
+/// fire. Other CPUs call [`init_this_cpu`].
 pub fn init() -> Result<(), TimerError> {
     if READY.load(Ordering::Acquire) {
         return Err(TimerError::AlreadyInitialized);
@@ -265,9 +284,21 @@ pub fn init() -> Result<(), TimerError> {
     let irq = backend::init()?;
     // Drop the handle: the timer interrupt is never unregistered.
     interrupts::register(irq, |_irq| timer_interrupt())?;
+    TIMER_IRQ.get_or_init(|| irq);
     interrupts::enable(irq)?;
 
     READY.store(true, Ordering::Release);
+    Ok(())
+}
+
+/// Sets up the calling CPU's timer. Call once on each CPU other than the
+/// boot CPU, after [`init`] and after its interrupt controller interface is
+/// initialized; its timers fire once it unmasks interrupts.
+pub fn init_this_cpu() -> Result<(), TimerError> {
+    let irq = *TIMER_IRQ.get().ok_or(TimerError::NotReady)?;
+    backend::init_this_cpu();
+    // Enabling can be per-CPU (a private interrupt on the GIC).
+    interrupts::enable(irq)?;
     Ok(())
 }
 
@@ -282,6 +313,9 @@ fn timer_interrupt() -> IrqStatus {
 }
 
 fn on_interrupt() {
+    // Interrupt context: this CPU cannot change underneath us.
+    let table_lock = &TABLES[this_cpu()];
+
     // Disarm first; on Arm, the interrupt remains asserted until disabled.
     backend::disarm();
     let now = now_ns();
@@ -289,22 +323,22 @@ fn on_interrupt() {
     let mut any = false;
     loop {
         // Run callbacks without the table lock.
-        let next = TABLE.lock().take_expired(now);
+        let next = table_lock.lock().take_expired(now);
         let Some(mut expired) = next else { break };
         any = true;
         (expired.callback)();
         if expired.periodic {
-            let stale = TABLE.lock().give_back(expired);
+            let stale = table_lock.lock().give_back(expired);
             drop(stale);
         }
         // Drop one-shot callbacks outside the lock.
     }
 
-    let mut table = TABLE.lock();
+    let mut table = table_lock.lock();
     if !any {
         table.early_wakeups += 1;
     }
-    table.armed_for = NOT_ARMED;
+    table.armed = false;
     table.sync_hardware();
 }
 
@@ -317,8 +351,12 @@ fn schedule(first: Duration, interval: Duration, callback: Callback) -> Result<T
         return Err(TimerError::NotReady);
     }
     let deadline_ns = now_ns().saturating_add(duration_ns(first));
-    let mut table = TABLE.lock();
-    match table.insert(deadline_ns, duration_ns(interval), callback) {
+    // The timer belongs to this CPU, and so does the hardware that this
+    // programs, so stay put until done.
+    let _pin = PreemptGuard::new();
+    let cpu = this_cpu();
+    let mut table = TABLES[cpu].lock();
+    match table.insert(cpu, deadline_ns, duration_ns(interval), callback) {
         Ok(handle) => {
             table.sync_hardware();
             Ok(handle)
@@ -357,8 +395,13 @@ pub fn every(interval: Duration, callback: impl FnMut() + Send + 'static) -> Res
 
 /// Stops a timer. Returns `true` if it was pending; `false` if it already fired
 /// (for a one-shot timer) or was canceled.
+///
+/// May be called from any CPU. If the timer belongs to another CPU, that
+/// CPU's hardware keeps its old deadline; it wakes up early at worst.
 pub fn cancel(handle: TimerHandle) -> bool {
-    let mut table = TABLE.lock();
+    let _pin = PreemptGuard::new();
+    let Some(table_lock) = TABLES.get(handle.cpu as usize) else { return false };
+    let mut table = table_lock.lock();
     let Some(entry) = table.entries.get_mut(handle.slot as usize) else { return false };
     if !entry.active || entry.generation != handle.generation {
         return false;
@@ -368,25 +411,44 @@ pub fn cancel(handle: TimerHandle) -> bool {
     // returns. Otherwise, drop it after releasing the lock.
     let callback = entry.callback.take();
     table.cancelled += 1;
-    table.sync_hardware();
+    // Only the owner may touch its hardware timer.
+    if handle.cpu as usize == this_cpu() {
+        table.sync_hardware();
+    }
     drop(table);
     drop(callback);
     true
 }
 
-/// A snapshot of the timer table's counters.
+/// A snapshot of the timer counters, summed over all CPUs. `armed_for_ns` is
+/// the calling CPU's.
 pub fn stats() -> TimerStats {
-    let table = TABLE.lock();
-    TimerStats {
-        pending: table.pending(),
-        armed_for_ns: (table.armed_for != NOT_ARMED).then_some(table.armed_for),
-        scheduled: table.scheduled,
-        fired: table.fired,
-        cancelled: table.cancelled,
-        rejected: table.rejected,
-        early_wakeups: table.early_wakeups,
-        missed_periods: table.missed_periods,
+    let _pin = PreemptGuard::new();
+    let here = this_cpu();
+    let mut total = TimerStats {
+        pending: 0,
+        armed_for_ns: None,
+        scheduled: 0,
+        fired: 0,
+        cancelled: 0,
+        rejected: 0,
+        early_wakeups: 0,
+        missed_periods: 0,
+    };
+    for (cpu, table_lock) in TABLES.iter().enumerate() {
+        let table = table_lock.lock();
+        if cpu == here {
+            total.armed_for_ns = table.armed.then_some(table.armed_for);
+        }
+        total.pending += table.pending();
+        total.scheduled += table.scheduled;
+        total.fired += table.fired;
+        total.cancelled += table.cancelled;
+        total.rejected += table.rejected;
+        total.early_wakeups += table.early_wakeups;
+        total.missed_periods += table.missed_periods;
     }
+    total
 }
 
 /// Sleeps for at least `duration`, blocking when possible and busy-waiting otherwise.
@@ -432,6 +494,13 @@ mod backend {
     /// Initializes the disarmed timer and returns its IRQ.
     pub fn init() -> Result<Irq, TimerError> {
         event_source().ok_or(TimerError::NoEventSource)?.init().ok_or(TimerError::NoEventSource)
+    }
+
+    /// Prepares the calling CPU's timer.
+    pub fn init_this_cpu() {
+        if let Some(timer) = event_source() {
+            timer.init_this_cpu();
+        }
     }
 
     /// Arms the timer for `deadline_ns`, replacing any existing deadline. Past

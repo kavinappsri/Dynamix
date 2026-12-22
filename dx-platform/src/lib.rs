@@ -7,3 +7,4 @@ extern crate alloc;
 
 pub mod device;
 pub mod drivers;
+pub mod cpus;

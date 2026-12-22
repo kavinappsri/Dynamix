@@ -9,7 +9,6 @@ use crate::global::HEAP;
 use dx_platform::device::class::framebuffer::Framebuffer;
 use dx_kcore::runtime::fault::{self, CrashKind};
 
-
 pub enum Command {
     Fill,
     Shutdown,

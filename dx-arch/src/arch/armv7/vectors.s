@@ -99,20 +99,10 @@ fiq_handler:            EXCEPTION_ENTRY 7, 4, 0
 armv7_init_fault_stacks:
     mrs r2, cpsr
     cps #0x17                   /* abort */
-    ldr sp, =abt_stack_top
+    add sp, r0, #4096
     cps #0x1b                   /* undefined */
-    ldr sp, =und_stack_top
+    add sp, r0, #8192
     cps #0x11                   /* FIQ */
-    ldr sp, =fiq_stack_top
+    add sp, r0, #9216
     msr cpsr_c, r2              /* back to the caller's mode */
     bx lr
-.ltorg
-
-.section .bss.fault_stacks, "aw", %nobits
-.balign 8
-abt_stack:      .space 4096
-abt_stack_top:
-und_stack:      .space 4096
-und_stack_top:
-fiq_stack:      .space 1024
-fiq_stack_top:

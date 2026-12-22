@@ -4,7 +4,7 @@
 use dx_base::util::error::impl_error;
 use core::arch::asm;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 use dx_base::mem::addr::PhysRange;
 use dx_base::mem::mmu_error::MmuError;
@@ -240,16 +240,47 @@ pub(crate) unsafe fn map_range(root: u64, va: u64, pa: u64, len: u64, kind: MemK
     Ok(())
 }
 
+/// What makes other CPUs drop stale translations; see [`set_tlb_shootdown_hook`].
+static SHOOTDOWN_HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+
+/// Registers the function that invalidates `[start, start + len)` on every
+/// other CPU and returns once they have. `invlpg` only reaches the executing
+/// CPU, so without it another CPU could keep using a page's old memory type.
+pub fn set_tlb_shootdown_hook(hook: fn(start: usize, len: usize)) {
+    SHOOTDOWN_HOOK.store(hook as *mut (), Ordering::Release);
+}
+
+fn shoot_down(start: u64, len: u64) {
+    let hook = SHOOTDOWN_HOOK.load(Ordering::Acquire);
+    if !hook.is_null() {
+        // SAFETY: only `set_tlb_shootdown_hook` stores here, and it stores a `fn(usize, usize)`.
+        let hook = unsafe { core::mem::transmute::<*mut (), fn(usize, usize)>(hook) };
+        hook(start as usize, len as usize);
+    }
+}
+
+/// Invalidates the translations for `[start, start + len)` on this CPU only.
+pub fn flush_local(start: usize, len: usize) {
+    let end = start.saturating_add(len);
+    let mut address = start & !(PAGE_SIZE as usize - 1);
+    while address < end {
+        invlpg(address as u64);
+        address += PAGE_SIZE as usize;
+    }
+}
+
 #[inline]
 fn invlpg(address: u64) {
     // SAFETY: invalidating a TLB entry has no memory effects.
     unsafe { asm!("invlpg [{}]", in(reg) address, options(nostack, preserves_flags)) };
 }
 
-/// Changes the memory type of an existing page-aligned range.
-unsafe fn remap_range(root: u64, start: u64, len: u64, kind: MemKind) -> Result<(), PagingError> {
+/// Changes the memory type of an existing page-aligned range. Returns whether
+/// any entry changed; if so, this CPU's TLB is current and the others' are not.
+unsafe fn remap_range(root: u64, start: u64, len: u64, kind: MemKind) -> Result<bool, PagingError> {
     let end = start + len;
     let mut v = start;
+    let mut changed = false;
 
     while v < end {
         // SAFETY: `root` and every table reached from it are pool tables.
@@ -278,6 +309,7 @@ unsafe fn remap_range(root: u64, start: u64, len: u64, kind: MemKind) -> Result<
                 if v == block && end - v >= HUGE_PAGE_SIZE {
                     *pd_slot = (entry & !HUGE_CACHE_MASK) | kind.bits(true);
                     invlpg(v);
+                    changed = true;
                     v += HUGE_PAGE_SIZE;
                     continue;
                 }
@@ -295,6 +327,7 @@ unsafe fn remap_range(root: u64, start: u64, len: u64, kind: MemKind) -> Result<
                 }
                 *pd_slot = pt | PRESENT | WRITABLE;
                 invlpg(block);
+                changed = true;
             }
 
             let pt = *pd_slot & ADDRESS_MASK;
@@ -305,11 +338,12 @@ unsafe fn remap_range(root: u64, start: u64, len: u64, kind: MemKind) -> Result<
             if *slot & PAGE_CACHE_MASK != kind.bits(false) {
                 *slot = (*slot & !PAGE_CACHE_MASK) | kind.bits(false);
                 invlpg(v);
+                changed = true;
             }
         }
         v += PAGE_SIZE;
     }
-    Ok(())
+    Ok(changed)
 }
 
 fn page_span(phys: u64, len: u64) -> Result<(u64, u64), PagingError> {
@@ -336,14 +370,26 @@ fn map_identity(phys: u64, len: u64, kind: MemKind) -> Result<(), PagingError> {
 fn remap_identity(phys: u64, len: u64, kind: MemKind) -> Result<(), PagingError> {
     let root = root().ok_or(PagingError::NotInstalled)?;
     let (start, len) = page_span(phys, len)?;
-    let _guard = MAP_LOCK.lock();
-    // SAFETY: `root` is the live PML4; changed entries are invalidated.
-    unsafe { remap_range(root, start, len, kind) }
+    let changed = {
+        let _guard = MAP_LOCK.lock();
+        // SAFETY: `root` is the live PML4; changed entries are invalidated here.
+        unsafe { remap_range(root, start, len, kind) }?
+    };
+    // Outside the lock: the shootdown waits for the other CPUs, which may be
+    // waiting for the lock with interrupts masked.
+    if changed {
+        shoot_down(start, len);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
 // Service-facing API (same names and signatures as the other architectures)
 // ---------------------------------------------------------------------------
+
+pub fn root_phys() -> Option<u64> {
+    root()
+}
 
 /// Whether the boot tables are installed.
 pub fn is_ready() -> bool {
@@ -407,8 +453,33 @@ unsafe fn wrmsr(msr: u32, value: u64) {
     };
 }
 
+/// Whether the CPU has a PAT to program.
+fn pat_supported() -> bool {
+    // `__cpuid` is now safe
+    core::arch::x86_64::__cpuid(1).edx & CPUID_1_EDX_PAT != 0
+}
+
+/// Makes PAT entry 4 write-combining on the calling CPU and flushes its TLB.
+///
+/// # Safety
+/// The CPU must support PAT, and no mapping may use entry 4 for anything else.
+unsafe fn program_pat() {
+    // SAFETY: forwarded from the caller; the TLB flush is a CR3 reload.
+    unsafe {
+        let pat = rdmsr(IA32_PAT);
+        let pat = (pat & !(0xFFu64 << PAT_ENTRY4_SHIFT)) | (PAT_TYPE_WC << PAT_ENTRY4_SHIFT);
+        wrmsr(IA32_PAT, pat);
+        // Flush the TLB so no stale entry keeps the old interpretation.
+        let cr3: u64;
+        asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
+        asm!("mov cr3, {}", in(reg) cr3, options(nostack, preserves_flags));
+    }
+}
+
 /// CPU-side setup on top of the boot tables: programs the PAT so
 /// `NormalNc` mappings become write-combining.
+///
+/// Runs once, on the boot CPU. Other CPUs call [`init_this_cpu`].
 pub fn init() -> Result<(), MmuError> {
     if root().is_none() {
         return Err(MmuError::MmuNotReady);
@@ -417,21 +488,28 @@ pub fn init() -> Result<(), MmuError> {
         return Err(MmuError::AlreadyInitialized);
     }
 
-    // `__cpuid` is now safe
-    let has_pat = core::arch::x86_64::__cpuid(1).edx & CPUID_1_EDX_PAT != 0;
-    if has_pat {
+    if pat_supported() {
         // SAFETY: PAT is supported; entry 4 is unused by any existing mapping
         // (all of them use entries 0 and 3).
-        unsafe {
-            let pat = rdmsr(IA32_PAT);
-            let pat = (pat & !(0xFFu64 << PAT_ENTRY4_SHIFT)) | (PAT_TYPE_WC << PAT_ENTRY4_SHIFT);
-            wrmsr(IA32_PAT, pat);
-            // Flush the TLB so no stale entry keeps the old interpretation.
-            let cr3: u64;
-            asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
-            asm!("mov cr3, {}", in(reg) cr3, options(nostack, preserves_flags));
-        }
+        unsafe { program_pat() };
         PAT_WC.store(true, Ordering::Release);
+    }
+    Ok(())
+}
+
+/// Applies the boot CPU's PAT setup to the calling CPU. The PAT is a
+/// per-CPU register, so without this a secondary CPU would treat
+/// write-combining mappings as the default type.
+///
+/// Call once on each secondary CPU, after [`init`] has run on the boot CPU.
+pub fn init_this_cpu() -> Result<(), MmuError> {
+    if !READY.load(Ordering::Acquire) {
+        return Err(MmuError::MmuNotReady);
+    }
+    if PAT_WC.load(Ordering::Acquire) {
+        // SAFETY: the boot CPU found PAT support, and the CPUs of one system
+        // match. Entry 4 is still unused by any mapping.
+        unsafe { program_pat() };
     }
     Ok(())
 }

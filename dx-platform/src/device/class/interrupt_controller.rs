@@ -8,7 +8,7 @@ use alloc::boxed::Box;
 use crate::device::Device;
 use crate::device::registry::{Class, Entry};
 pub use dx_kcore::runtime::interrupts::{
-    Claim, CpuId, InterruptController, Irq, IrqConfig, IrqError, IrqSpec, Polarity, Trigger,
+    Claim, CpuId, InterruptController, IpiTarget, Irq, IrqConfig, IrqError, IrqSpec, Polarity, Trigger,
 };
 use dx_base::util::append_list::Iter;
 

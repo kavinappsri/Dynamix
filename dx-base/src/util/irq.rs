@@ -17,6 +17,25 @@ pub struct CpuId(pub u32);
 
 impl CpuId {
     pub const BOOT: CpuId = CpuId(0);
+
+    /// The CPU number as an index into per-CPU tables.
+    #[inline]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// The most CPUs the kernel supports. Per-CPU tables are sized with it, and
+/// affinity masks are `u64`s.
+pub const MAX_CPUS: usize = 32;
+
+/// Where a software interrupt is delivered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IpiTarget {
+    /// One CPU.
+    Cpu(CpuId),
+    /// Every CPU but the sender.
+    AllOthers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +77,7 @@ pub enum IrqError {
     NotRegistered,
     NoFreeVectors,
     InitFailed,
+    CpuOffline,
 }
 
 impl_error!(IrqError {
@@ -69,6 +89,7 @@ impl_error!(IrqError {
     Self::NotRegistered => "no such handler registration",
     Self::NoFreeVectors => "out of interrupt vectors",
     Self::InitFailed => "the interrupt controller did not respond",
+    Self::CpuOffline => "the target CPU is not online",
 });
 
 /// legacy ISA line wiring

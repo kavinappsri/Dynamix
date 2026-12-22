@@ -11,8 +11,7 @@ use dx_arch::arch;
 use crate::runtime::timer::TimerHandle;
 use dx_arch::sync::IrqSpinLock;
 
-/// Maximum schedulable CPUs; affinity masks use `u64`s.
-pub const MAX_CPUS: usize = 32;
+pub use dx_base::util::irq::MAX_CPUS;
 
 pub(super) struct RunQueue {
     /// Ready tasks. Capacity covers all existing tasks, so wake-ups do not allocate.
@@ -43,6 +42,8 @@ pub(super) struct PerCpu {
     /// first: the per-CPU register points at it.
     pub hdr: CpuHeader,
     pub online: AtomicBool,
+    /// Whether the idle task is running, for choosing where to place work.
+    pub idle: AtomicBool,
     /// The running task. Dereference only while it is `rq.running`.
     pub current: AtomicPtr<Task>,
     /// `rq.ready.len()`, readable without the lock.
@@ -65,6 +66,7 @@ impl PerCpu {
         Self {
             hdr: CpuHeader::new(),
             online: AtomicBool::new(false),
+            idle: AtomicBool::new(false),
             current: AtomicPtr::new(core::ptr::null_mut()),
             nr_ready: AtomicU32::new(0),
             slice_start_ns: AtomicU64::new(0),

@@ -5,6 +5,7 @@ use dx_base::mem::addr::{PhysAddr, PhysRange};
 use dx_base::mem::mmu_error::MmuError;
 use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
+use crate::sync::IrqSpinLock;
 
 unsafe extern "C" {
     static _boottables_start: u8;
@@ -18,6 +19,8 @@ static KERNEL_VIRTUAL_OFFSET: AtomicU64 = AtomicU64::new(0);
 static NEXT_FREE_TABLE: AtomicU64 = AtomicU64::new(0);
 static TABLE_REGION_END: AtomicU64 = AtomicU64::new(0);
 static MMU_STATE_READY: AtomicU64 = AtomicU64::new(0);
+/// Serializes page-table edits: they share one root and one bump allocator.
+static TABLE_LOCK: IrqSpinLock<()> = IrqSpinLock::new(());
 
 
 /// Descriptors per 4 KiB table.
@@ -211,6 +214,7 @@ fn map_impl(phys: u64, len: u64, mem_type: MemType) -> Result<(), MmuError> {
     if MMU_STATE_READY.load(Ordering::Acquire) != 1 {
         return Err(MmuError::MmuNotReady);
     }
+    let _guard = TABLE_LOCK.lock();
 
     let aligned_phys = phys & !0xFFF;
     let align_adjust = phys - aligned_phys;
@@ -240,6 +244,7 @@ fn remap_impl(phys: u64, len: u64, mem_type: MemType) -> Result<(), MmuError> {
     if MMU_STATE_READY.load(Ordering::Acquire) != 1 {
         return Err(MmuError::MmuNotReady);
     }
+    let _guard = TABLE_LOCK.lock();
 
     let aligned_phys = phys & !0xFFF;
     let align_adjust = phys - aligned_phys;
@@ -363,6 +368,15 @@ fn invalidate_range(start: u64, len: u64) {
         asm!("dsb ish", "isb", options(nostack));
     }
 }
+
+/// Invalidates the translations for `[start, start + len)`. The `is`
+/// instructions already reach every CPU, so this is also the whole shootdown.
+pub fn flush_local(start: usize, len: usize) {
+    invalidate_range(start as u64, len as u64);
+}
+
+/// TLB maintenance is broadcast in hardware, so there is nothing to register.
+pub fn set_tlb_shootdown_hook(_hook: fn(start: usize, len: usize)) {}
 
 // ---------------------------------------------------------------------------
 // Service-facing API (same names and signatures as the other architectures)

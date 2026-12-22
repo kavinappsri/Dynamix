@@ -200,3 +200,41 @@ bss_done:
 hang:
     wfe
     b hang
+
+.section .text.boot, "ax"
+.global _secondary_entry
+
+/* Entry Point for secondary CPU's */
+_secondary_entry:
+    /* the register is undefined out of reset. */
+    msr tpidr_el1, xzr
+
+    ldp x1, x2, [x0, #0]          /* ttbr0, ttbr1 */
+    ldp x3, x4, [x0, #16]         /* mair, tcr */
+    ldr x5, [x0, #32]             /* sctlr, with MMU and caches enabled */
+    ldp x6, x7, [x0, #40]         /* stack_top, entry */
+    ldr x0, [x0, #56]             /* cpu_index, entry's argument */
+
+    msr mair_el1, x3
+    msr tcr_el1, x4
+    msr ttbr0_el1, x1
+    msr ttbr1_el1, x2
+    dsb ish
+    isb
+
+    tlbi vmalle1
+    dsb ish
+    isb
+
+    /* Enable SIMD and FP access. */
+    mrs x8, cpacr_el1
+    orr x8, x8, #(3 << 20)
+    msr cpacr_el1, x8
+    isb
+
+    /* The stack is identity-mapped, so its address works before and after. */
+    msr sctlr_el1, x5
+    isb
+
+    mov sp, x6
+    br x7

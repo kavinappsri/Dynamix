@@ -74,6 +74,9 @@ pub fn fatal(report: &FaultReport<'_>) -> ! {
         cpu::hlt_frvr();
     }
 
+    // Silence the other CPUs so their output does not interleave with the report.
+    crate::runtime::ipi::stop_others();
+
     // Paint first in case serial output hangs.
     paint(report.class, report.code);
 

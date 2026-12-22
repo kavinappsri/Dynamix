@@ -180,14 +180,23 @@ impl Task {
         }))
     }
 
-    /// Adopts the current context and its boot stack as a task.
+    /// Adopts the current context and its stack as a task.
     pub(super) fn adopt_running(id: TaskId, name: &str) -> Arc<Task> {
+        Self::adopt(id, name, false)
+    }
+
+    /// Aopts the current context as the CPU's idle task.
+    pub(super) fn adopt_idle(id: TaskId, name: &str) -> Arc<Task> {
+        Self::adopt(id, name, true)
+    }
+
+    fn adopt(id: TaskId, name: &str, is_idle: bool) -> Arc<Task> {
         Arc::new(Task {
             id,
             name: String::from(name),
             state: AtomicU8::new(state::RUNNING),
             on_cpu: AtomicBool::new(true),
-            is_idle: false,
+            is_idle,
             saved_sp: UnsafeCell::new(0),
             entry: UnsafeCell::new(None),
             stack: None,

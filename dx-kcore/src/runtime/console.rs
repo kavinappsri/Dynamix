@@ -1,12 +1,10 @@
 //! The console serial port, shared by the kernel log and fault reports.
-//!
-//! Whoever binds serial ports chooses the console with [`set`] or
-//! [`set_default`]. Reading it with [`get`] is lock-free and allocation-free,
-//! so it can be used in panic and fault paths.
 
 use alloc::boxed::Box;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
+
+use dx_arch::sync::IrqSpinLock;
 
 /// A polling serial device.
 pub trait Serial: Sync {
@@ -66,4 +64,15 @@ pub fn get() -> Option<&'static dyn Serial> {
     // SAFETY: `CONSOLE` holds null or a pointer leaked from a `Box` by `set` or
     // `set_default`, which is never freed.
     unsafe { CONSOLE.load(Ordering::Acquire).as_ref() }.map(|slot| slot.0)
+}
+
+/// Serializes [`with_exclusive`] users.
+static OUTPUT: IrqSpinLock<()> = IrqSpinLock::new(());
+
+/// Runs `write` with the console to itself, so that other CPUs' output cannot
+/// appear in the middle of it. Returns `None` if there is no console.
+pub fn with_exclusive<R>(write: impl FnOnce(&'static dyn Serial) -> R) -> Option<R> {
+    let serial = get()?;
+    let _output = OUTPUT.lock();
+    Some(write(serial))
 }

@@ -1,12 +1,12 @@
 //! x86_64 local and I/O APIC interrupt controller.
 //!
-//! Limitations: routes only to the boot core; no MSI/MSI-X, NMI wiring, IMCR,
-//! or TSC-deadline mode. The local timer runs only on the boot core.
+//! Limitations: routes device interrupts only to the boot core; no MSI/MSI-X,
+//! NMI wiring, IMCR, or TSC-deadline mode.
 
 use core::arch::asm;
 
 use crate::device::class::interrupt_controller::{
-    Claim, InterruptController, Irq, IrqError, Polarity, Trigger,
+    Claim, InterruptController, IpiTarget, Irq, IrqError, Polarity, Trigger,
 };
 use dx_acpi::MadtEntry;
 use dx_base::mem::addr::{PhysAddr, PhysRange};
@@ -20,6 +20,12 @@ use dx_base::util::mmio::Mmio;
 use dx_arch::arch::mmu;
 use dx_arch::sync::{IrqSpinLock, StaticCell};
 use dx_arch::arch::port::outb;
+use dx_arch::arch::{cpu, percpu};
+use dx_base::util::irq::{CpuId, MAX_CPUS};
+use core::sync::atomic::{AtomicU64, Ordering};
+use dx_arch::arch::smp::CpuStart;
+use dx_kcore::runtime::smp::{CpuStarter, SmpError};
+use dx_kcore::runtime::{smp, timer};
 
 const MAX_IOAPICS: usize = 8;
 const GSI_COUNT: u32 = 256;
@@ -51,6 +57,7 @@ const LAPIC_TPR: usize = 0x80;
 const LAPIC_EOI: usize = 0xB0;
 const LAPIC_SVR: usize = 0xF0;
 const LAPIC_ICR_LOW: usize = 0x300;
+const LAPIC_ICR_HIGH: usize = 0x310;
 const LAPIC_LVT_TIMER: usize = 0x320;
 const LAPIC_TIMER_INITIAL: usize = 0x380;
 const LAPIC_TIMER_CURRENT: usize = 0x390;
@@ -60,6 +67,15 @@ const LVT_MASKED: u32 = 1 << 16;
 const TIMER_DIVIDE_BY_16: u32 = 0b0011;
 const LAPIC_SVR_ENABLE: u32 = 1 << 8;
 const MSR_X2APIC_SELF_IPI: u32 = 0x83F;
+const MSR_X2APIC_ICR: u32 = 0x830;
+/// ICR bits: fixed delivery, physical destination, level asserted.
+const ICR_FIXED_ASSERT: u32 = 1 << 14;
+const ICR_INIT: u32 = 0b101 << 8;
+const ICR_STARTUP: u32 = 0b110 << 8;
+const ICR_LEVEL_TRIGGERED: u32 = 1 << 15;
+const ICR_LEVEL_ASSERT: u32 = 1 << 14;
+const ICR_SHORTHAND_ALL_OTHERS: u32 = 0b11 << 18;
+const ICR_DELIVERY_PENDING: u32 = 1 << 12;
 
 // I/O APIC registers and redirection entry bits.
 const IOREGSEL: usize = 0x00;
@@ -135,6 +151,59 @@ impl Lapic {
     }
 }
 
+/// Where [`Lapic::send_ipi`] delivers.
+#[derive(Clone, Copy)]
+enum IpiDestination {
+    Apic(u32),
+    AllOthers,
+}
+
+impl Lapic {
+    /// Sends a IPI
+    fn send_ipi(self, destination: IpiDestination, vector: u8) {
+        self.send_command(destination, vector as u32 | ICR_FIXED_ASSERT);
+    }
+
+    /// Resets core with `apic_id`
+    fn send_init(self, apic_id: u32) {
+        self.send_command(IpiDestination::Apic(apic_id), ICR_INIT | ICR_LEVEL_TRIGGERED | ICR_LEVEL_ASSERT);
+        if matches!(self, Lapic::Xapic(_)) {
+            // in xAPIC cores, the level must be released again
+            self.send_command(IpiDestination::Apic(apic_id), ICR_INIT | ICR_LEVEL_TRIGGERED);
+        }
+    }
+
+    /// Tells core with `apic_id` to start running at `page << 12` (16 bit)
+    fn send_startup(self, apic_id: u32, page: u8) {
+        self.send_command(IpiDestination::Apic(apic_id), ICR_STARTUP | page as u32);
+    }
+
+    /// Writes sn interrupt command
+    fn send_command(self, destination: IpiDestination, command: u32) {
+        let (apic_id, shorthand) = match destination {
+            IpiDestination::Apic(id) => (id, 0),
+            IpiDestination::AllOthers => (0, ICR_SHORTHAND_ALL_OTHERS),
+        };
+
+        let low = command | shorthand;
+        match self {
+            // One 64-bit write sends it.
+            Lapic::X2apic => wrmsr(MSR_X2APIC_ICR, (apic_id as u64) << 32 | low as u64),
+            Lapic::Xapic(mmio) => {
+                // The destination and command halves must not be split by
+                // an interrupt handler that sends an IPI of its own.
+                let irq_state = cpu::irq_save();
+                mmio.write32(LAPIC_ICR_HIGH, apic_id << 24);
+                mmio.write32(LAPIC_ICR_LOW, low);
+                while mmio.read32(LAPIC_ICR_LOW) & ICR_DELIVERY_PENDING != 0 {
+                    core::hint::spin_loop();
+                }
+                cpu::irq_restore(irq_state);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct IoApic {
     mmio: Mmio,
@@ -196,11 +265,41 @@ pub struct Apic {
     ioapics: [Option<IoApic>; MAX_IOAPICS],
     isa: [IsaLine; 16],
     boot_apic_id: u32,
+    /// Each online CPU's APIC ID plus one, indexed by logical CPU number.
+    /// Zero while the CPU is offline.
+    apic_ids: [AtomicU64; MAX_CPUS],
     /// Vector bookkeeping and serialized I/O APIC access.
     dynamic: IrqSpinLock<Dynamic>,
 }
 
+const INIT_SETTLE_MS: u64 = 10;
+const STARTUP_SETTLE_US: u64 = 200;
+
+impl CpuStarter for Apic {
+    fn start(&self, hw_id: u64, start: CpuStart) -> Result<(), SmpError> {
+        let apic_id = u32::try_from(hw_id).map_err(|_| SmpError::InvalidCpu)?;
+        let page = u8::try_from(start.entry >> 12).map_err(|_| SmpError::InvalidCpu)?;
+
+        // init-sipi-sipi sequence
+        self.lapic.send_init(apic_id);
+        timer::delay_ms(INIT_SETTLE_MS);
+        for _ in 0..2 {
+            self.lapic.send_startup(apic_id, page);
+            timer::delay_us(STARTUP_SETTLE_US);
+        }
+        Ok(())
+    }
+}
+
 impl Apic {
+    fn apic_id_of(&self, cpu: CpuId) -> Result<u32, IrqError> {
+        let slot = self.apic_ids.get(cpu.index()).ok_or(IrqError::OutOfRange)?;
+        match slot.load(Ordering::Acquire) {
+            0 => Err(IrqError::CpuOffline),
+            id_plus_one => Ok((id_plus_one - 1) as u32),
+        }
+    }
+
     fn ioapic_for(&self, gsi: u32) -> Option<(IoApic, u32)> {
         self.ioapics
             .iter()
@@ -222,10 +321,20 @@ impl InterruptController for Apic {
     }
 
     fn init_this_cpu(&self) -> Result<(), IrqError> {
-        let base = rdmsr(MSR_APIC_BASE);
-        wrmsr(MSR_APIC_BASE, base | APIC_BASE_ENABLE);
+        // A core comes out of reset in xAPIC mode. The architecture requires
+        // enabling the APIC before switching it to x2APIC, so do it in two steps.
+        let base = rdmsr(MSR_APIC_BASE) | APIC_BASE_ENABLE;
+        wrmsr(MSR_APIC_BASE, base);
+        if matches!(self.lapic, Lapic::X2apic) {
+            wrmsr(MSR_APIC_BASE, base | APIC_BASE_X2APIC);
+        }
         self.lapic.write(LAPIC_TPR, 0);
         self.lapic.write(LAPIC_SVR, LAPIC_SVR_ENABLE | SPURIOUS_VECTOR as u32);
+
+        // Record how to reach this core
+        let cpu = percpu::current().map_or(0, |header| header.id());
+        let slot = self.apic_ids.get(cpu).ok_or(IrqError::OutOfRange)?;
+        slot.store(self.lapic.id() as u64 + 1, Ordering::Release);
         Ok(())
     }
 
@@ -308,6 +417,18 @@ impl InterruptController for Apic {
             return Err(IrqError::Unsupported);
         }
         self.lapic.self_ipi(FIRST_SOFTWARE_VECTOR + (irq.0 - SOFTWARE_IRQ_BASE) as u8);
+        Ok(())
+    }
+
+    fn raise_on(&self, irq: Irq, target: IpiTarget) -> Result<(), IrqError> {
+        if irq.0 < SOFTWARE_IRQ_BASE || irq.0 >= LOCAL_IRQ_BASE {
+            return Err(IrqError::Unsupported);
+        }
+        let destination = match target {
+            IpiTarget::Cpu(cpu) => IpiDestination::Apic(self.apic_id_of(cpu)?),
+            IpiTarget::AllOthers => IpiDestination::AllOthers,
+        };
+        self.lapic.send_ipi(destination, FIRST_SOFTWARE_VECTOR + (irq.0 - SOFTWARE_IRQ_BASE) as u8);
         Ok(())
     }
 }
@@ -444,12 +565,15 @@ fn init(dev: &Device) -> Result<&'static dyn InterruptController, IrqError> {
         ioapics,
         isa,
         boot_apic_id,
+        apic_ids: [const { AtomicU64::new(0) }; MAX_CPUS],
         dynamic: IrqSpinLock::new(Dynamic {
             irq_to_vector: [0; IRQ_COUNT as usize],
             vector_to_irq: [NO_IRQ; 256],
             next_vector: FIRST_DYNAMIC_VECTOR,
         }),
     });
+    
+    smp::offer_starter(apic);
     Ok(apic)
 }
 

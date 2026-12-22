@@ -31,14 +31,16 @@ cp "$kernel" esp/EFI/BOOT/dynamix_kernel.elf
 qemu-system-x86_64 \
   -machine q35,smm=off \
   -cpu qemu64 \
+  -smp "${DYNAMIX_CPUS:-4}" \
   -m 256M \
   -drive if=pflash,format=raw,readonly=on,file=ovmf/OVMF_CODE.fd \
   -drive if=pflash,format=raw,file=ovmf/OVMF_VARS.fd \
   -drive format=raw,file=fat:rw:esp \
+  -monitor none\
   -serial stdio \
-  -monitor none \
   -net none \
   -d "${QEMU_DEBUG:-int,cpu_reset,guest_errors}" \
+  -trace "apic_deliver_irq" -trace "apic_mem_writel" \
   -no-reboot \
   -acpitable file=scripts/spcr.aml\
   -D dynamix64.log

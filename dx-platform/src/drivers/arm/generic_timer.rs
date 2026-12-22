@@ -26,6 +26,10 @@ impl EventTimer for GenericTimer {
         Some(self.irq)
     }
 
+    fn init_this_cpu(&self) {
+        arch::event_init();
+    }
+
     fn arm(&self, deadline_ns: u64) {
         arch::event_arm(deadline_ns);
     }

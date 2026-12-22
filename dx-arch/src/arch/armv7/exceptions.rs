@@ -1,6 +1,9 @@
 //! ARMv7-A exception vector initialization and diagnostic reporting.
 
+use alloc::alloc::{alloc_zeroed, handle_alloc_error};
+use core::alloc::Layout;
 use core::arch::global_asm;
+use core::cell::UnsafeCell;
 use core::fmt;
 
 use crate::arch::trap::{self, FaultClass, FaultReport};
@@ -10,9 +13,43 @@ global_asm!(include_str!("vectors.s"), options(raw));
 
 unsafe extern "C" {
     static vector_table: u8;
-    /// Gives the abort, undefined and FIQ modes their own stacks.
-    fn armv7_init_fault_stacks();
+    /// Gives the calling CPU's abort, undefined and FIQ modes their own stacks.
+    fn armv7_init_fault_stacks(stacks: *mut FaultStacks);
 }
+
+/// One CPU's stacks for the abort, undefined-instruction and FIQ modes
+#[repr(C, align(8))]
+pub struct FaultStacks {
+    abort: [u8; 4096],
+    undefined: [u8; 4096],
+    fiq: [u8; 1024],
+}
+
+const _: () = assert!(size_of::<FaultStacks>() == 9216, "must match vectors.s");
+
+impl FaultStacks {
+    /// Allocates a set of `FaultStacks` for a secondary CPU.
+    pub fn allocate() -> &'static mut Self {
+        let layout = Layout::new::<Self>();
+        // SAFETY: the layout has a non-zero size.
+        let stacks = unsafe { alloc_zeroed(layout) }.cast::<Self>();
+        if stacks.is_null() {
+            handle_alloc_error(layout);
+        }
+        // SAFETY: freshly allocated and never freed, and all-zero bytes are a
+        // valid value for every field.
+        unsafe { &mut *stacks }
+    }
+}
+
+/// The boot CPU's fault stacks.
+struct BootFaultStacks(UnsafeCell<FaultStacks>);
+
+// SAFETY: only `init` touches it, once, on the boot CPU.
+unsafe impl Sync for BootFaultStacks {}
+
+static BOOT_FAULT_STACKS: BootFaultStacks =
+    BootFaultStacks(UnsafeCell::new(FaultStacks { abort: [0; 4096], undefined: [0; 4096], fiq: [0; 1024] }));
 
 #[repr(C)]
 #[derive(Debug)]
@@ -38,12 +75,28 @@ pub struct ExceptionContext {
 
 const _: () = assert!(core::mem::size_of::<ExceptionContext>() == 80, "must match the frame in vectors.s");
 
-/// Installs the fault stacks and exception vector table.
+/// Installs the boot CPU's fault stacks and the exception vector table.
 pub fn init() {
-    // SAFETY: called once in SVC mode with interrupts masked, as required.
-    unsafe { armv7_init_fault_stacks() };
+    // SAFETY: called once, so this is the only reference to the stacks.
+    unsafe { install(BOOT_FAULT_STACKS.0.get()) };
+}
 
+/// Installs a secondary CPU's own fault stacks and the exception vector table.
+///
+/// # Safety
+/// Call once on each secondary CPU, in SVC mode with interrupts masked.
+pub unsafe fn init_this_cpu(stacks: &'static mut FaultStacks) {
+    // SAFETY: forwarded from the caller; the stacks live forever.
+    unsafe { install(stacks) };
+}
+
+/// # Safety
+/// `stacks` must stay valid and unused by anything else, and the CPU must be
+/// in SVC mode with interrupts masked.
+unsafe fn install(stacks: *mut FaultStacks) {
+    // SAFETY: forwarded from the caller.
     unsafe {
+        armv7_init_fault_stacks(stacks);
         let vector_addr = &vector_table as *const _ as u32;
         core::arch::asm!(
         "mcr p15, 0, {}, c12, c0, 0",

@@ -377,11 +377,12 @@ fn echo(source: &'static Source, text: &[u8]) {
     if !ECHO[source.index()].load(Ordering::Relaxed) {
         return;
     }
-    if let Some(uart) = console::get() {
+    // One line at a time, so concurrent loggers do not interleave.
+    console::with_exclusive(|uart| {
         for byte in source.name().bytes().chain(": ".bytes()).chain(text.iter().copied()).chain("\r\n".bytes()) {
             uart.write_byte(byte);
         }
-    }
+    });
 }
 
 /// Appends bytes to a line, committing on `\n` or at [`LINE_CAPACITY`].
