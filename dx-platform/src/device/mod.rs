@@ -219,8 +219,10 @@ impl Device {
 
     /// Device resources. ACPI `_CRS` is evaluated on first access.
     pub fn resources(&self) -> Result<&'static [Resource], ProbeError> {
-        let mut slot = self.resources.lock();
-        if let Some(list) = *slot {
+        // Copied out so the lock is not held while firmware code runs: AML may
+        // allocate, sleep or take its own locks.
+        let cached = *self.resources.lock();
+        if let Some(list) = cached {
             return Ok(list);
         }
 
@@ -230,9 +232,9 @@ impl Device {
             Origin::AcpiTable => Vec::new(),
             Origin::Spawned { .. } => Vec::new(),
         };
-        let list: &'static [Resource] = Box::leak(loaded.into_boxed_slice());
-        *slot = Some(list);
-        Ok(list)
+        // Another caller may have loaded them meanwhile; the first list wins.
+        let loaded = loaded.into_boxed_slice();
+        Ok(*self.resources.lock().get_or_insert_with(|| Box::leak(loaded)))
     }
 
     /// Maps the `index`th memory window as device memory.

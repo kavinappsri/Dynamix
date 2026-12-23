@@ -58,6 +58,10 @@ const DESC_NORMAL_NC_PAGE: u32 = 0b001 << 6;
 /// Strongly ordered device memory for MMIO.
 const DESC_DEVICE: u32 = 0;
 
+/// The descriptor bits that make up a mapping's memory type.
+const SECTION_ATTR_MASK: u32 = (0b111 << 12) | (0b11 << 2) | DESC_S_SECTION;
+const PAGE_ATTR_MASK: u32 = (0b111 << 6) | (0b11 << 2) | DESC_S_PAGE;
+
 
 
 /// Converts a higher-half kernel address to physical.
@@ -121,6 +125,9 @@ impl MemType {
 }
 
 /// Maps `[phys_start, phys_start + len)` to `[virt_start, virt_start + len)`.
+///
+/// Mapping something again with the same memory type does nothing; a different
+/// type is a [`MmuError::TypeConflict`] (use `remap_*` to change it).
 fn map_range(
     root: &mut L1Table,
     alloc: &mut TableBumpAllocator,
@@ -137,18 +144,34 @@ fn map_range(
         let va = virt_start + offset;
         let pa = phys_start + offset;
 
+        let l1_idx = (va >> 20) as usize;
+        let l1_entry = root.0[l1_idx];
+
+        // Already covered by a section: nothing to write, only the type to check.
+        if l1_entry & 0b11 == L1_DESC_SECTION {
+            if l1_entry & SECTION_ATTR_MASK != section_attrs & SECTION_ATTR_MASK {
+                return Err(MmuError::TypeConflict);
+            }
+            offset += L1_SECTION_SIZE - (va % L1_SECTION_SIZE);
+            continue;
+        }
+
         let remaining = len - offset;
-        let can_use_section =
-            va.is_multiple_of(L1_SECTION_SIZE) && pa.is_multiple_of(L1_SECTION_SIZE) && (remaining >= L1_SECTION_SIZE);
+        let can_use_section = l1_entry & 0b11 == 0
+            && va.is_multiple_of(L1_SECTION_SIZE)
+            && pa.is_multiple_of(L1_SECTION_SIZE)
+            && remaining >= L1_SECTION_SIZE;
 
         if can_use_section {
-            let l1_idx = (va >> 20) as usize;
             root.0[l1_idx] = pa | section_attrs;
             offset += L1_SECTION_SIZE;
         } else {
-            let l1_idx = (va >> 20) as usize;
             let l2_table = l2_table_at_or_alloc(root, l1_idx, alloc)?;
             let l2_idx = ((va >> 12) & 0xFF) as usize;
+            let l2_entry = l2_table.0[l2_idx];
+            if l2_entry & 0b11 != 0 && l2_entry & PAGE_ATTR_MASK != page_attrs & PAGE_ATTR_MASK {
+                return Err(MmuError::TypeConflict);
+            }
             l2_table.0[l2_idx] = pa | page_attrs;
             offset += L2_PAGE_SIZE;
         }
@@ -160,8 +183,8 @@ fn map_range(
 /// Returns the L2 table at `root.0[idx]`, allocating it if absent.
 ///
 /// # Errors
-/// Returns [`MmuError::OutOfTableSpace`] if splitting a section is needed or
-/// the table allocator is exhausted.
+/// Returns [`MmuError::TypeConflict`] if the slot holds a section, and
+/// [`MmuError::OutOfTableSpace`] if the table allocator is exhausted.
 fn l2_table_at_or_alloc<'a>(
     root: &mut L1Table,
     idx: usize,
@@ -175,8 +198,8 @@ fn l2_table_at_or_alloc<'a>(
         root.0[idx] = to_phys(new_table as u32) | L1_DESC_TABLE;
         new_table
     } else {
-        // Splitting an existing section into pages is unsupported.
-        return Err(MmuError::OutOfTableSpace);
+        // Splitting an existing section is `remap_range`'s job.
+        return Err(MmuError::TypeConflict);
     };
     Ok(unsafe { &mut *table_ptr })
 }
@@ -291,9 +314,6 @@ fn remap_impl(phys: u32, len: u32, mem_type: MemType) -> Result<(), MmuError> {
 }
 
 fn remap_range(root: &mut L1Table, alloc: &mut TableBumpAllocator, start: u32, len: u32, mem_type: MemType, ) -> Result<(), MmuError> {
-    const SECTION_ATTR_MASK: u32 = (0b111 << 12) | (0b11 << 2) | DESC_S_SECTION;
-    const PAGE_ATTR_MASK: u32 = (0b111 << 6) | (0b11 << 2) | DESC_S_PAGE;
-
     let new_section_bits = mem_type.section_bits() & SECTION_ATTR_MASK;
     let new_page_bits = mem_type.page_bits() & PAGE_ATTR_MASK;
 

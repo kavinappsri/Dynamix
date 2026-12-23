@@ -3,7 +3,7 @@
 
 #macOS
 .DS_Store
-*.__MACOSX/
+__MACOSX/
 
 # Python
 __pycache__/
@@ -20,7 +20,6 @@ Device_Docs/
 
 # Added by cargo
 /target
-/.cargo/
 /kernel/target
 
 # Misc
@@ -31,6 +30,4 @@ ovmf/
 *.bin
 .lldbinit
 
-
-/Cargo.lock
 /scripts/spcr.aml

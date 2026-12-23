@@ -1,6 +1,6 @@
 [package]
 name = "dx-arch"
-version = "0.1.5"
+version.workspace = true
 edition = "2024"
 links = "dx_arch"
 build = "build.rs"

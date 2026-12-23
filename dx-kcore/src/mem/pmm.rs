@@ -423,17 +423,16 @@ pub fn alloc_frame() -> Result<PhysFrame, PmmError> {
 /// Frees a `2^order`-frame block returned by [`alloc_frames`] with the same
 /// `order`.
 pub fn free_frames(frame: PhysFrame, order: usize) -> Result<(), PmmError> {
-    // Hold one lock for the whole operation. The MMU lock is separate and
-    // never calls back into the PMM.
-    let mut guard = PMM.lock();
-    let pmm = guard.as_mut().ok_or(PmmError::NotReady)?;
-    pmm.validate_free(frame, order)?;
+    PMM.lock().as_ref().ok_or(PmmError::NotReady)?.validate_free(frame, order)?;
 
-    // restore ordinary memory before freeing the block
+    // Restore ordinary memory before freeing the block. This runs unlocked:
+    // a remap may need a TLB shootdown, which must not be sent with interrupts
+    // masked. The block is still allocated, so nobody else can be handed it.
     let block = PhysRange::new(frame.addr(), FRAME_SIZE << order);
     mmu::remap_normal(block).map_err(PmmError::MappingFailed)?;
 
-    pmm.free(frame, order)
+    // `free` validates again.
+    PMM.lock().as_mut().ok_or(PmmError::NotReady)?.free(frame, order)
 }
 
 /// Frees one frame returned by [`alloc_frame`].

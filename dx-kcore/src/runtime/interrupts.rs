@@ -108,6 +108,9 @@ struct Line {
     in_flight: AtomicU32,
 }
 
+// `dispatch` counts itself in and then reads the list; `unregister` unlinks and
+// then reads the count. Each is a store followed by a load, which only `SeqCst`
+// keeps in order across cores, so the links and the count all use it.
 static SLOTS: [Slot; MAX_HANDLERS] = [const {
     Slot { handler: AtomicPtr::new(ptr::null_mut()), next: AtomicU16::new(NO_SLOT) }
 }; MAX_HANDLERS];
@@ -180,7 +183,7 @@ pub fn register(irq: Irq, handler: impl Fn(Irq) -> IrqStatus + Send + Sync + 'st
     let line = &LINES[irq.0 as usize];
     SLOTS[slot].handler.store(handler, Ordering::Relaxed);
     SLOTS[slot].next.store(line.head.load(Ordering::Relaxed), Ordering::Relaxed);
-    line.head.store(slot as u16, Ordering::Release);
+    line.head.store(slot as u16, Ordering::SeqCst);
 
     Ok(IrqHandle { irq, slot: slot as u16 })
 }
@@ -198,7 +201,7 @@ pub fn unregister(handle: IrqHandle) -> Result<(), IrqError> {
         let next = SLOTS[slot as usize].next.load(Ordering::Relaxed);
 
         if line.head.load(Ordering::Relaxed) == slot {
-            line.head.store(next, Ordering::Release);
+            line.head.store(next, Ordering::SeqCst);
         } else {
             let mut cursor = line.head.load(Ordering::Relaxed);
             loop {
@@ -207,7 +210,7 @@ pub fn unregister(handle: IrqHandle) -> Result<(), IrqError> {
                 }
                 let following = SLOTS[cursor as usize].next.load(Ordering::Relaxed);
                 if following == slot {
-                    SLOTS[cursor as usize].next.store(next, Ordering::Release);
+                    SLOTS[cursor as usize].next.store(next, Ordering::SeqCst);
                     break;
                 }
                 cursor = following;
@@ -216,7 +219,7 @@ pub fn unregister(handle: IrqHandle) -> Result<(), IrqError> {
     }
 
     // Let active dispatches finish without holding the lock.
-    while line.in_flight.load(Ordering::Acquire) != 0 {
+    while line.in_flight.load(Ordering::SeqCst) != 0 {
         core::hint::spin_loop();
     }
 
@@ -302,15 +305,15 @@ pub fn isa_irq(line: u8) -> Option<IrqConfig> {
 pub fn dispatch(irq: Irq) -> Option<IrqStatus> {
     let line = LINES.get(irq.0 as usize)?;
 
-    line.in_flight.fetch_add(1, Ordering::Acquire);
-    let mut cursor = line.head.load(Ordering::Acquire);
+    line.in_flight.fetch_add(1, Ordering::SeqCst);
+    let mut cursor = line.head.load(Ordering::SeqCst);
     let mut any = false;
     let mut handled = false;
 
     while cursor != NO_SLOT {
         let slot = &SLOTS[cursor as usize];
         let handler = slot.handler.load(Ordering::Relaxed);
-        cursor = slot.next.load(Ordering::Acquire);
+        cursor = slot.next.load(Ordering::SeqCst);
 
         // SAFETY: `register` publishes the handler before linking the slot.
         // The handler cannot be freed or the slot reused while `in_flight` is

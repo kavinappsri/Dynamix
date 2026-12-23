@@ -40,7 +40,6 @@ qemu-system-x86_64 \
   -serial stdio \
   -net none \
   -d "${QEMU_DEBUG:-int,cpu_reset,guest_errors}" \
-  -trace "apic_deliver_irq" -trace "apic_mem_writel" \
   -no-reboot \
   -acpitable file=scripts/spcr.aml\
   -D dynamix64.log

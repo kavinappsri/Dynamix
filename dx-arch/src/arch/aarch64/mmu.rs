@@ -50,6 +50,14 @@ const ATTR_IDX_DEVICE: u64 = 1 << 2;
 /// MAIR index 2: normal non-cacheable memory.
 const ATTR_IDX_DEVICE_NC: u64 = 2 << 2;
 
+/// The descriptor bits that make up a mapping's memory type.
+const ATTR_MASK: u64 = (0b111 << 2) | DESC_SH_INNER;
+
+/// Whether `entry` is an L1/L2 block rather than a pointer to another table.
+fn is_block(entry: u64) -> bool {
+    entry & DESC_VALID != 0 && entry & DESC_TABLE_OR_PAGE == 0
+}
+
 /// Converts a higher-half kernel address to physical.
 #[inline]
 fn to_phys(address: u64) -> u64 {
@@ -101,6 +109,9 @@ impl MemType {
 }
 
 /// Maps `[phys_start, phys_start + len)` to `[virt_start, virt_start + len)`.
+///
+/// Mapping something again with the same memory type does nothing; a different
+/// type is a [`MmuError::TypeConflict`] (use `remap_*` to change it).
 fn map_range(
     root: &mut Table,
     alloc: &mut TableBumpAllocator,
@@ -121,9 +132,21 @@ fn map_range(
 
         let l2_table = table_at_or_alloc(root, l1_idx, alloc)?;
 
+        // Already covered by a block: nothing to write, only the type to check.
+        let l2_entry = l2_table.0[l2_idx];
+        if is_block(l2_entry) {
+            if l2_entry & ATTR_MASK != attrs & ATTR_MASK {
+                return Err(MmuError::TypeConflict);
+            }
+            offset += L2_BLOCK_SIZE - (va % L2_BLOCK_SIZE);
+            continue;
+        }
+
         let remaining = len - offset;
-        let can_use_block =
-            (va.is_multiple_of(L2_BLOCK_SIZE)) && (pa.is_multiple_of(L2_BLOCK_SIZE)) && (remaining >= L2_BLOCK_SIZE);
+        let can_use_block = l2_entry & DESC_VALID == 0
+            && va.is_multiple_of(L2_BLOCK_SIZE)
+            && pa.is_multiple_of(L2_BLOCK_SIZE)
+            && remaining >= L2_BLOCK_SIZE;
 
         if can_use_block {
             l2_table.0[l2_idx] = pa | attrs;
@@ -131,6 +154,10 @@ fn map_range(
         } else {
             let l3_table = table_at_or_alloc(l2_table, l2_idx, alloc)?;
             let l3_idx = ((va >> 12) & 0x1FF) as usize;
+            let l3_entry = l3_table.0[l3_idx];
+            if l3_entry & DESC_VALID != 0 && l3_entry & ATTR_MASK != attrs & ATTR_MASK {
+                return Err(MmuError::TypeConflict);
+            }
             l3_table.0[l3_idx] = pa | attrs | DESC_TABLE_OR_PAGE;
             offset += L3_PAGE_SIZE;
         }
@@ -146,6 +173,10 @@ fn table_at_or_alloc<'a>(
     alloc: &mut TableBumpAllocator,
 ) -> Result<&'a mut Table, MmuError> {
     let entry = parent.0[idx];
+    // A block's address is mapped memory, never a table to write into.
+    if is_block(entry) {
+        return Err(MmuError::TypeConflict);
+    }
     let table_ptr = if entry & DESC_VALID != 0 {
         (entry & 0x0000_FFFF_FFFF_F000) as *mut Table
     } else {
@@ -270,10 +301,13 @@ fn remap_impl(phys: u64, len: u64, mem_type: MemType) -> Result<(), MmuError> {
 }
 
 /// Changes attributes on valid entries in the identity-mapped range.
+///
+/// TODO: live entries are rewritten in place, without the break-before-make
+/// sequence the architecture asks for. Unmapping a block first is not safe
+/// while it may hold the running code, stack or page tables.
 fn remap_range(root: &mut Table, alloc: &mut TableBumpAllocator, start: u64, len: u64, mem_type: MemType, ) -> Result<(), MmuError> {
     let new_attr_bits = mem_type.descriptor_bits();
 
-    const ATTR_MASK: u64 = (0b111 << 2) | DESC_SH_INNER;
     let mut offset = 0u64;
 
     while offset < len {

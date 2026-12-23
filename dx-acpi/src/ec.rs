@@ -19,7 +19,8 @@ use super::table::{Pod, Table, TableKind, read_pod};
 use super::AcpiError;
 use dx_kcore::runtime::klog::{self, Level, Source};
 
-use dx_arch::sync::{IrqSpinLock, StaticCell};
+use dx_arch::sync::StaticCell;
+use dx_kcore::runtime::sched::{self, WaitQueue};
 use dx_kcore::runtime::timer;
 use dx_kcore::runtime::work;
 use super::io::{self, Width};
@@ -105,7 +106,19 @@ pub struct EmbeddedController {
     command: u16,
     data: u16,
     gpe: Option<u32>,
-    lock: IrqSpinLock<()>,
+    /// Held for one whole transaction
+    busy: AtomicBool,
+    waiters: WaitQueue,
+}
+
+/// Exclusive use of the EC's ports until dropped.
+struct Transaction<'a>(&'a EmbeddedController);
+
+impl Drop for Transaction<'_> {
+    fn drop(&mut self) {
+        self.0.busy.store(false, Ordering::Release);
+        self.0.waiters.notify_one();
+    }
 }
 
 impl EmbeddedController {
@@ -124,9 +137,29 @@ impl EmbeddedController {
         self.gpe
     }
 
+    /// Waits for the transaction in progress, if any, and claims the ports.
+    ///
+    /// A caller that cannot sleep polls for a limited time, since the owner may
+    /// be a task it has preempted.
+    fn begin(&self) -> Result<Transaction<'_>, AcpiError> {
+        let claim = || self.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok();
+        if sched::can_block() {
+            self.waiters.wait_until(claim);
+        } else {
+            let start = timer::now_ns();
+            while !claim() {
+                if timer::now_ns().wrapping_sub(start) > WAIT_LIMIT_NS {
+                    return Err(AcpiError::Timeout);
+                }
+                core::hint::spin_loop();
+            }
+        }
+        Ok(Transaction(self))
+    }
+
     /// Reads one of the EC's 256 registers.
     pub fn read(&self, register: u8) -> Result<u8, AcpiError> {
-        let _serialised = self.lock.lock();
+        let _transaction = self.begin()?;
         self.flush_output();
         self.wait_input_empty()?;
         self.send_command(COMMAND_READ);
@@ -138,7 +171,7 @@ impl EmbeddedController {
 
     /// Writes one of the EC's 256 registers.
     pub fn write(&self, register: u8, value: u8) -> Result<(), AcpiError> {
-        let _serialised = self.lock.lock();
+        let _transaction = self.begin()?;
         self.flush_output();
         self.wait_input_empty()?;
         self.send_command(COMMAND_WRITE);
@@ -152,7 +185,7 @@ impl EmbeddedController {
 
     /// Asks the EC which event it wants attention for. `0` means none.
     fn query(&self) -> Result<u8, AcpiError> {
-        let _serialised = self.lock.lock();
+        let _transaction = self.begin()?;
         self.flush_output();
         self.wait_input_empty()?;
         self.send_command(COMMAND_QUERY);
@@ -242,7 +275,12 @@ impl EmbeddedController {
             if timer::now_ns().wrapping_sub(start) > WAIT_LIMIT_NS {
                 return Err(AcpiError::Timeout);
             }
-            core::hint::spin_loop();
+            // Other tasks may run while the EC thinks.
+            if sched::can_block() {
+                sched::yield_now();
+            } else {
+                core::hint::spin_loop();
+            }
         }
     }
 }
@@ -426,7 +464,7 @@ pub(super) fn init(namespace: &Namespace<'_>) {
         Found::Ecdt { device, command, data, gpe } => (device, command, data, Some(u32::from(gpe)), "ECDT"),
     };
 
-    let ec = EC.get_or_init(|| EmbeddedController { device, command, data, gpe, lock: IrqSpinLock::new(()) });
+    let ec = EC.get_or_init(|| EmbeddedController { device, command, data, gpe, busy: AtomicBool::new(false), waiters: WaitQueue::new() });
 
     // SAFETY: the device handle is a valid namespace node; `space_handler`
     // matches the handler signature and only uses the context we pass,
