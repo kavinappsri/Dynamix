@@ -18,6 +18,9 @@ SECTIONS
         *(.text .text.*)
     } :image
 
+    . = ALIGN(4096);
+    __rodata_start = .;
+
     .rodata : ALIGN(4096)
     {
         *(.rodata .rodata.*)
@@ -29,6 +32,9 @@ SECTIONS
         KEEP(*(.drivers))
         __stop_drivers = .;
     } :image
+
+    . = ALIGN(4096);
+    __data_start = .;
 
     .data : ALIGN(4096)
     {

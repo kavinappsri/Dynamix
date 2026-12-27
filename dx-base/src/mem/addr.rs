@@ -1,4 +1,4 @@
-//! Physical address types primitives
+//! Physical and virtual address primitives
 
 /// Size of a physical frame and the smallest page, in bytes.
 pub const FRAME_SIZE: usize = 4096;
@@ -38,12 +38,54 @@ impl PhysAddr {
     }
 }
 
+/// A kernel virtual address: what the CPU dereferences.
+///
+/// Devices and page tables take a [`PhysAddr`] instead. `dx_arch::arch::mmu`
+/// converts between the two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VirtAddr(usize);
+
+impl VirtAddr {
+    #[inline]
+    pub const fn new(addr: usize) -> Self {
+        Self(addr)
+    }
+
+    #[inline]
+    pub fn from_ptr<T: ?Sized>(ptr: *const T) -> Self {
+        Self(ptr.cast::<u8>() as usize)
+    }
+
+    #[inline]
+    pub const fn as_usize(self) -> usize {
+        self.0
+    }
+
+    #[inline]
+    pub const fn as_ptr<T>(self) -> *const T {
+        self.0 as *const T
+    }
+
+    #[inline]
+    pub const fn as_mut_ptr<T>(self) -> *mut T {
+        self.0 as *mut T
+    }
+
+    /// The address `bytes` higher.
+    #[inline]
+    pub const fn add(self, bytes: usize) -> Self {
+        Self(self.0 + bytes)
+    }
+}
+
+
 /// A contiguous physical range, `[start, start + len)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhysRange {
     start: PhysAddr,
     len: usize,
 }
+
 
 impl PhysRange {
     pub const EMPTY: PhysRange = PhysRange { start: PhysAddr(0), len: 0 };

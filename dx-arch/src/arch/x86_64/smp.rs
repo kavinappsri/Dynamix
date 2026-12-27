@@ -3,7 +3,8 @@
 use core::arch::{asm, global_asm};
 use dx_base::mem::addr::{PhysAddr, PhysRange};
 pub use crate::arch::smp_types::{CpuStart, SmpUnsupported};
-use super::{exceptions, gdt, mmu};
+use super::{exceptions, gdt};
+use crate::arch::mmu;
 
 macro_rules! control_register {
     ($name:literal) => {{
@@ -16,7 +17,7 @@ macro_rules! control_register {
 
 /// Physical address of the trampoline page.
 const TRAMPOLINE_BASE: u32 = 0x8000;
-const PAGE_SIZE: usize = 0x1000;
+pub(crate) const TRAMPOLINE_PAGE: PhysRange = PhysRange::new(PhysAddr::new(TRAMPOLINE_BASE as usize), 0x1000);
 const DATA_OFFSET: u32 = 0x800;
 
 // repr C cuz assembly reads this data raw
@@ -77,8 +78,10 @@ pub fn prepare_cpu(cpu_index: usize, stack_top: usize, entry: extern "C" fn(usiz
     // The trampoline loads CR3 in 32-bit mode, which only holds 32 bits.
     let cr3 = mmu::root_phys().filter(|&root| root < 1 << 32).ok_or(SmpUnsupported)?;
 
-    let page = PhysRange::new(PhysAddr::new(TRAMPOLINE_BASE as usize), PAGE_SIZE);
-    mmu::map_normal(page).map_err(|_| SmpUnsupported)?;
+    // Written through the direct map, but the CPU runs it at its physical
+    // address until it reaches the kernel.
+    let page = mmu::map_normal(TRAMPOLINE_PAGE).map_err(|_| SmpUnsupported)?;
+    mmu::map_identity(TRAMPOLINE_PAGE).map_err(|_| SmpUnsupported)?;
 
     let data = TrampolineData {
         cr0: control_register!("cr0"),
@@ -95,8 +98,8 @@ pub fn prepare_cpu(cpu_index: usize, stack_top: usize, entry: extern "C" fn(usiz
         let start = core::ptr::addr_of!(x86_trampoline_start);
         let length = core::ptr::addr_of!(x86_trampoline_end) as usize - start as usize;
         assert!(length < DATA_OFFSET as usize, "trampoline overlaps its data");
-        core::ptr::copy_nonoverlapping(start, TRAMPOLINE_BASE as *mut u8, length);
-        core::ptr::write_volatile((TRAMPOLINE_BASE + DATA_OFFSET) as *mut TrampolineData, data);
+        core::ptr::copy_nonoverlapping(start, page.as_mut_ptr(), length);
+        core::ptr::write_volatile(page.add(DATA_OFFSET as usize).as_mut_ptr::<TrampolineData>(), data);
     }
 
     Ok(CpuStart { entry: TRAMPOLINE_BASE as u64, context: 0 })
@@ -108,4 +111,9 @@ fn read_efer() -> u64 {
     // SAFETY: EFER exists on every long-mode CPU.
     unsafe { asm!("rdmsr", in("ecx") IA32_EFER, out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags)) };
     (u64::from(high) << 32) | u64::from(low)
+}
+/// Call once every CPU is up: the trampoline's identity mapping goes.
+pub fn finish_bringup() {
+    // Fails only if no CPU was ever started, when there is nothing to remove.
+    let _ = mmu::unmap_identity(TRAMPOLINE_PAGE);
 }

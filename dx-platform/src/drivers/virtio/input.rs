@@ -1,5 +1,6 @@
 //! virtio-input: QEMU's `-device virtio-keyboard-device`.
 
+use dx_base::mem::addr::{PhysAddr, VirtAddr};
 use alloc::boxed::Box;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -29,7 +30,7 @@ struct VirtioKeyboard {
     transport: Transport,
     queue: Queue,
     /// Address of the buffers the device writes its events into.
-    buffers: usize,
+    buffers: VirtAddr,
     irq_driven: AtomicBool,
     events: EventQueue<KeyEvent, EVENT_QUEUE_SIZE>,
 }
@@ -49,7 +50,7 @@ impl VirtioKeyboard {
     fn service(&self) {
         let mut recycled = false;
         while let Some((id, _len)) = self.queue.pop_used() {
-            let at = self.buffers + usize::from(id) * EVENT_SIZE;
+            let at = self.buffers.as_usize() + usize::from(id) * EVENT_SIZE;
             // SAFETY: `at` is one of our event buffers, which the device has
             // just finished writing.
             let (kind, code, value) = unsafe {
@@ -119,9 +120,10 @@ fn probe(dev: &'static Device) -> Result<(), ProbeError> {
     }
     let queue = Queue::new(&transport, 0).inspect_err(|_| transport.fail())?;
 
-    let buffers = queue.scratch();
+    let (buffers, device_buffers) = queue.scratch();
     for id in 0..QUEUE_SIZE {
-        queue.set_device_buffer(id, buffers + usize::from(id) * EVENT_SIZE, EVENT_SIZE as u32);
+        let buffer = PhysAddr::new(device_buffers.as_usize() + usize::from(id) * EVENT_SIZE);
+        queue.set_device_buffer(id, buffer, EVENT_SIZE as u32);
         queue.submit(id);
     }
 

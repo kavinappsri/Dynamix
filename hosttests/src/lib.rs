@@ -7,6 +7,7 @@ extern crate alloc;
 pub use dx_base::firmware;
 
 pub mod mem;
+pub mod paging;
 
 pub mod util {
     pub use dx_arch::sync;

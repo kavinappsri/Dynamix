@@ -15,12 +15,11 @@ use core::time::Duration;
 
 use crate::ACPI_LOG;
 use dx_kcore::runtime::klog::{Level, self};
-use dx_base::mem::addr::{PhysAddr, PhysRange};
+use dx_base::mem::addr::{PhysAddr, PhysRange, VirtAddr};
 use dx_arch::arch::cpu::{self, IrqState};
 use dx_kcore::runtime::interrupts::{self, Irq, IrqConfig, IrqHandle, IrqStatus, Polarity, Trigger};
 use dx_base::util::mmio::Mmio;
 use dx_arch::arch::mmu;
-use dx_base::mem::mmu_error::MmuError;
 use dx_arch::sync::IrqSpinLock;
 use dx_kcore::runtime::sched::{self, WaitQueue};
 use dx_kcore::runtime::{timer, work};
@@ -196,43 +195,21 @@ pub unsafe extern "C" fn AcpiOsFree(memory: *mut c_void) {
     }
 }
 
-/// Identity-maps `[addr, addr + len)`.
-fn ensure_mapped(addr: u64, len: u64) -> bool {
-    const PAGE: u64 = 4096;
-    let Some(end) = addr.checked_add(len.max(1)).and_then(|end| end.checked_add(PAGE - 1)) else {
-        return false;
-    };
-    let start = addr & !(PAGE - 1);
-    let end = end & !(PAGE - 1);
-
-    let range = |from: u64, to: u64| PhysRange::new(PhysAddr::new(from as usize), (to - from) as usize);
-    match mmu::map_device(range(start, end)) {
-        Ok(()) => true,
-        // Map only pages not already mapped as ordinary memory.
-        Err(MmuError::TypeConflict) => {
-            let mut page = start;
-            while page < end {
-                match mmu::map_device(range(page, page + PAGE)) {
-                    Ok(()) | Err(MmuError::TypeConflict) => {}
-                    Err(_) => return false,
-                }
-                page += PAGE;
-            }
-            true
-        }
-        Err(_) => false,
-    }
+/// Where `[addr, addr + len)` can be accessed.
+fn map(addr: u64, len: u64) -> Option<VirtAddr> {
+    let start = PhysAddr::new(usize::try_from(addr).ok()?);
+    mmu::map_firmware(PhysRange::new(start, usize::try_from(len.max(1)).ok()?)).ok()
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn AcpiOsMapMemory(where_: u64, length: u64) -> *mut c_void {
-    if where_ == 0 || !ensure_mapped(where_, length) {
-        return core::ptr::null_mut();
+    match map(where_, length) {
+        Some(address) if where_ != 0 => address.as_mut_ptr(),
+        _ => core::ptr::null_mut(),
     }
-    where_ as usize as *mut c_void
 }
 
-/// Mappings are permanent identity mappings.
+/// Mappings are permanent.
 #[unsafe(no_mangle)]
 pub extern "C" fn AcpiOsUnmapMemory(_logical_address: *mut c_void, _size: u64) {}
 
@@ -244,7 +221,7 @@ pub unsafe extern "C" fn AcpiOsGetPhysicalAddress(logical_address: *mut c_void, 
         return AE_BAD_PARAMETER;
     }
     // SAFETY: checked non-null; ACPICA supplies a valid out-pointer.
-    unsafe { physical_address.write(mmu::va_to_pa(logical_address as usize) as u64) };
+    unsafe { physical_address.write(mmu::virt_to_phys(VirtAddr::from_ptr(logical_address)).as_usize() as u64) };
     AE_OK
 }
 
@@ -253,11 +230,9 @@ fn read_physical(addr: u64, width: u32) -> Result<u64, AcpiStatus> {
         8 | 16 | 32 | 64 => u64::from(width / 8),
         _ => return Err(AE_BAD_PARAMETER),
     };
-    if !ensure_mapped(addr, bytes) {
-        return Err(AE_BAD_ADDRESS);
-    }
+    let address = map(addr, bytes).ok_or(AE_BAD_ADDRESS)?;
     // SAFETY: mapped above; ACPICA supplies the hardware address.
-    let mmio = unsafe { Mmio::new(addr as usize) };
+    let mmio = unsafe { Mmio::new(address.as_usize()) };
     Ok(if addr.is_multiple_of(bytes) {
         match width {
             8 => u64::from(mmio.read8(0)),
@@ -276,11 +251,9 @@ fn write_physical(addr: u64, value: u64, width: u32) -> Result<(), AcpiStatus> {
         8 | 16 | 32 | 64 => u64::from(width / 8),
         _ => return Err(AE_BAD_PARAMETER),
     };
-    if !ensure_mapped(addr, bytes) {
-        return Err(AE_BAD_ADDRESS);
-    }
+    let address = map(addr, bytes).ok_or(AE_BAD_ADDRESS)?;
     // SAFETY: same mapped range contract as `read_physical`.
-    let mmio = unsafe { Mmio::new(addr as usize) };
+    let mmio = unsafe { Mmio::new(address.as_usize()) };
     if addr.is_multiple_of(bytes) {
         match width {
             8 => mmio.write8(0, value as u8),

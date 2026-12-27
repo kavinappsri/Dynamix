@@ -1,6 +1,6 @@
 //! Kernel tasks.
 
-use alloc::alloc::{alloc, dealloc, Layout};
+use crate::mem::stack::KernelStack;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -75,54 +75,6 @@ impl fmt::Display for SpawnError {
     }
 }
 
-/// Stack alignment, allowing guard pages to be added later.
-const STACK_ALIGN: usize = 4096;
-const CANARY_BYTES: usize = 64;
-const CANARY: u64 = 0x5AFE_57AC_C0DE_D00D;
-
-/// A task's kernel stack.
-struct Stack {
-    base: *mut u8,
-    size: usize,
-}
-
-impl Stack {
-    fn new(size: usize) -> Option<Stack> {
-        let size = size.checked_next_multiple_of(STACK_ALIGN)?.max(STACK_ALIGN);
-        let layout = Layout::from_size_align(size, STACK_ALIGN).ok()?;
-        // SAFETY: `layout` has a non-zero size.
-        let base = unsafe { alloc(layout) };
-        if base.is_null() {
-            return None;
-        }
-        let stack = Stack { base, size };
-        for i in 0..CANARY_BYTES / 8 {
-            // SAFETY: this address is within the allocation.
-            unsafe { (base as *mut u64).add(i).write(CANARY) };
-        }
-        Some(stack)
-    }
-
-    fn top(&self) -> usize {
-        self.base as usize + self.size
-    }
-
-    fn canary_intact(&self) -> bool {
-        (0..CANARY_BYTES / 8).all(|i| {
-            // SAFETY: within the allocation; volatile reads detect stack growth.
-            unsafe { (self.base as *const u64).add(i).read_volatile() == CANARY }
-        })
-    }
-}
-
-impl Drop for Stack {
-    fn drop(&mut self) {
-        // SAFETY: `new` used this layout, and `finish_switch` drops the last
-        // reference only after the CPU switches away from the stack.
-        unsafe { dealloc(self.base, Layout::from_size_align_unchecked(self.size, STACK_ALIGN)) };
-    }
-}
-
 /// A schedulable kernel thread.
 pub struct Task {
     id: TaskId,
@@ -136,7 +88,7 @@ pub struct Task {
     /// Entry closure, taken on first run.
     entry: UnsafeCell<Option<Box<dyn FnOnce() + Send>>>,
     /// `None` for the boot context.
-    stack: Option<Stack>,
+    _stack: Option<KernelStack>,
     /// Allowed CPUs, one bit per CPU.
     pub(super) affinity: AtomicU64,
     /// Last CPU, preferred on wake-up.
@@ -148,7 +100,7 @@ pub struct Task {
 }
 
 // SAFETY: only the CPU running or switching this task accesses its cells;
-// `Stack` owns its allocation.
+// A `KernelStack` is owned by its task alone.
 unsafe impl Send for Task {}
 unsafe impl Sync for Task {}
 
@@ -161,7 +113,7 @@ impl Task {
         is_idle: bool,
         entry: Box<dyn FnOnce() + Send>,
     ) -> Result<Arc<Task>, SpawnError> {
-        let stack = Stack::new(stack_size).ok_or(SpawnError::OutOfMemory)?;
+        let stack = KernelStack::new(stack_size).ok_or(SpawnError::OutOfMemory)?;
         // SAFETY: the fresh stack is writable and fits a context frame.
         let sp = unsafe { arch::context::init_stack(stack.top(), super::task_start) };
         Ok(Arc::new(Task {
@@ -172,7 +124,7 @@ impl Task {
             is_idle,
             saved_sp: UnsafeCell::new(sp),
             entry: UnsafeCell::new(Some(entry)),
-            stack: Some(stack),
+            _stack: Some(stack),
             affinity: AtomicU64::new(u64::MAX),
             last_cpu: AtomicU32::new(0),
             runtime_ns: AtomicU64::new(0),
@@ -199,7 +151,7 @@ impl Task {
             is_idle,
             saved_sp: UnsafeCell::new(0),
             entry: UnsafeCell::new(None),
-            stack: None,
+            _stack: None,
             affinity: AtomicU64::new(u64::MAX),
             last_cpu: AtomicU32::new(0),
             runtime_ns: AtomicU64::new(0),
@@ -234,11 +186,6 @@ impl Task {
     /// Runtime in nanoseconds, updated on switch-out.
     pub fn runtime_ns(&self) -> u64 {
         self.runtime_ns.load(Ordering::Relaxed)
-    }
-
-    /// Whether the stack guard is intact. Always true for the boot context.
-    pub(super) fn stack_intact(&self) -> bool {
-        self.stack.as_ref().is_none_or(Stack::canary_intact)
     }
 
     /// Takes the task's entry closure.

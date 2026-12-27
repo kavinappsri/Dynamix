@@ -1,5 +1,6 @@
 //! Starting secondary CPUs.
 
+use dx_base::mem::addr::VirtAddr;
 use alloc::boxed::Box;
 use core::arch::asm;
 use crate::arch::{exceptions, mmu};
@@ -42,11 +43,13 @@ pub fn hw_id() -> u64 {
 pub fn init_this_cpu() {
     // SAFETY: called once on a secondary CPU, in SVC mode with interrupts masked.
     unsafe { exceptions::init_this_cpu(FaultStacks::allocate()) };
+    super::mmu::retire_identity_map();
 }
 
 pub fn prepare_cpu(cpu_index: usize, stack_top: usize, entry: extern "C" fn(usize) -> !,) -> Result<CpuStart, SmpUnsupported> {
     let block = StartBlock {
-        ttbr0: read_cp15!("0, {}, c2, c0, 0"),
+        // It turns its MMU on while running at a physical address.
+        ttbr0: super::mmu::identity_ttbr0(),
         ttbr1: read_cp15!("0, {}, c2, c0, 1"),
         ttbcr: read_cp15!("0, {}, c2, c0, 2"),
         dacr: read_cp15!("0, {}, c3, c0, 0"),
@@ -61,7 +64,9 @@ pub fn prepare_cpu(cpu_index: usize, stack_top: usize, entry: extern "C" fn(usiz
     let context = block as *const StartBlock as usize;
     clean_to_memory(context, size_of::<StartBlock>());
 
-    Ok(CpuStart { entry: mmu::va_to_pa(_secondary_entry as *const () as usize) as u64, context: context as u64 })
+    let entry = mmu::virt_to_phys(VirtAddr::from_ptr(_secondary_entry as *const ()));
+    let context = mmu::virt_to_phys(VirtAddr::new(context));
+    Ok(CpuStart { entry: entry.as_usize() as u64, context: context.as_usize() as u64 })
 }
 
 fn clean_to_memory(start: usize, len: usize) {
@@ -75,3 +80,4 @@ fn clean_to_memory(start: usize, len: usize) {
     // SAFETY: a barrier.
     unsafe { asm!("dsb", options(nostack, preserves_flags)) };
 }
+pub fn finish_bringup() {}

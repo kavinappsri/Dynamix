@@ -1,16 +1,14 @@
 //! Starts other CPU's
 
-use alloc::alloc::{alloc, handle_alloc_error};
-use core::alloc::Layout;
 use core::fmt;
 use core::time::Duration;
 use dx_base::util::irq::MAX_CPUS;
 use dx_arch::arch::smp::{self, CpuStart, SmpUnsupported};
 use dx_arch::sync::StaticCell;
+use crate::mem::stack::KernelStack;
 use crate::runtime::{interrupts, ipi, sched, timer};
 
 const SECONDARY_CPU_STACK_SIZE: usize = 64 * 1024;
-const STACK_ALIGN: usize = 16;
 
 const START_TIMEOUT: Duration = Duration::from_millis(1000);
 
@@ -75,17 +73,17 @@ pub fn start_cpus(hw_ids: &[u64]) -> Result<usize, SmpError> {
         wait_until_online(index)?;
         started += 1;
     }
+    // Only now: a CPU that failed to answer may still arrive later.
+    smp::finish_bringup();
     Ok(started)
 }
 
+/// A stack for a CPU to run on for as long as the kernel does.
 fn allocate_stack() -> usize {
-    let layout = Layout::from_size_align(SECONDARY_CPU_STACK_SIZE, STACK_ALIGN).expect("stack layout is valid");
-    // SAFETY: the layout has a non-zero size.
-    let base = unsafe { alloc(layout) };
-    if base.is_null() {
-        handle_alloc_error(layout);
-    }
-    base as usize + SECONDARY_CPU_STACK_SIZE
+    let stack = KernelStack::new(SECONDARY_CPU_STACK_SIZE).expect("no memory for a CPU's stack");
+    let top = stack.top();
+    core::mem::forget(stack);
+    top
 }
 
 fn wait_until_online(index: usize) -> Result<(), SmpError> {

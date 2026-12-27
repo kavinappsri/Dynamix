@@ -56,7 +56,7 @@ impl_error!(PmmError {
     Self::NoRoomForMetadata => "no usable region has room for the manager's metadata",
     Self::OutOfMemory => "out of physical memory",
     Self::NoMemory => "no usable memory",
-    Self::MappingFailed(error) => "mapping usable RAM failed: {error}",
+    Self::MappingFailed(error) => "the MMU could not be used: {error}",
     Self::OrderTooLarge => "allocation order too large",
     Self::TooManyReserveds => "too many reserved ranges",
     Self::InvalidFree => "frame freed with the wrong order, or twice",
@@ -86,10 +86,10 @@ struct Pmm {
 }
 
 impl Pmm {
-    /// Physical address of the free-list link word stored in `frame`'s
+    /// Pointer to the free-list link word stored in `frame`'s
     /// first `size_of::<Option<PhysFrame>>()` bytes.
     unsafe fn node_ptr(frame: PhysFrame) -> *mut Option<PhysFrame> {
-        addr_of(frame) as *mut Option<PhysFrame>
+        mmu::phys_to_virt(frame.addr()).as_mut_ptr()
     }
 
     fn state_mut(&mut self, frame: PhysFrame) -> &mut FrameState {
@@ -106,7 +106,7 @@ impl Pmm {
     }
 
     fn push_free(&mut self, order: usize, frame: PhysFrame) {
-        // SAFETY: `frame` is identity-mapped RAM managed by the PMM. Exclusive
+        // SAFETY: `frame` is direct-mapped RAM managed by the PMM. Exclusive
         // access to `self` prevents concurrent PMM access.
         unsafe { core::ptr::write(Self::node_ptr(frame), self.free_lists[order]) };
         self.free_lists[order] = Some(frame);
@@ -262,8 +262,9 @@ impl Reserved {
 /// without overlapping any reserved range.
 fn find_metadata_area(regions: &[PhysRange], reserved: &[Reserved], len: usize) -> Option<usize> {
     for region in regions {
-        let start = align_up(region.start().as_usize(), FRAME_SIZE);
-        let end = align_down(region.end().as_usize(), FRAME_SIZE);
+        let Some((start, end)) = usable(region) else {
+            continue;
+        };
 
         let mut candidate = start;
         'search: while candidate + len <= end {
@@ -294,16 +295,14 @@ pub fn init(regions: &[PhysRange], reserved: &[PhysRange]) -> Result<(), PmmErro
     let mut ram_end = 0usize;
     let mut frames_total = 0usize;
     for region in regions {
-        let start = align_up(region.start().as_usize(), FRAME_SIZE);
-        let end = align_down(region.end().as_usize(), FRAME_SIZE);
-        if start >= end {
+        let Some((start, end)) = usable(region) else {
             continue;
-        }
-        mmu::map_normal(PhysRange::from_bounds(PhysAddr::new(start), PhysAddr::new(end))).map_err(PmmError::MappingFailed)?;
+        };
         ram_base = ram_base.min(start);
         ram_end = ram_end.max(end);
         frames_total += (end - start) / FRAME_SIZE;
     }
+
     if frames_total == 0 {
         return Err(PmmError::NoMemory);
     }
@@ -327,7 +326,7 @@ pub fn init(regions: &[PhysRange], reserved: &[PhysRange]) -> Result<(), PmmErro
     // SAFETY: this range lies inside a region mapped above and overlaps no
     // reserved range. No other code references it at this point in boot.
     let frame_state: &'static mut [FrameState] = unsafe {
-        let ptr = meta_start as *mut FrameState;
+        let ptr: *mut FrameState = mmu::phys_to_virt(PhysAddr::new(meta_start)).as_mut_ptr();
         for i in 0..span_frames {
             ptr.add(i).write(FrameState::Allocated);
         }
@@ -344,15 +343,26 @@ pub fn init(regions: &[PhysRange], reserved: &[PhysRange]) -> Result<(), PmmErro
     };
 
     for region in regions {
-        let start = align_up(region.start().as_usize(), FRAME_SIZE);
-        let end = align_down(region.end().as_usize(), FRAME_SIZE);
-        if start < end {
+        if let Some((start, end)) = usable(region) {
             free_unreserved_ranges(&mut pmm, start, end, all_reserved);
         }
     }
 
     *guard = Some(pmm);
+    // Unlocked: the MMU calls back into the allocator while holding its own lock.
+    drop(guard);
+    mmu::set_table_source(|| alloc_frame().ok().map(|frame| frame.addr()))?;
     Ok(())
+}
+
+/// The whole frames of `region` that the direct map reaches, as `(start, end)`.
+fn usable(region: &PhysRange) -> Option<(usize, usize)> {
+    let (first, limit) = mmu::direct_map_window();
+    let first = usize::try_from(first).unwrap_or(usize::MAX);
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    let start = align_up(region.start().as_usize().max(first), FRAME_SIZE);
+    let end = align_down(region.end().as_usize().min(limit), FRAME_SIZE);
+    (start < end).then_some((start, end))
 }
 
 /// Adds maximal aligned power-of-two free blocks from `[start, end)` to the
@@ -423,15 +433,6 @@ pub fn alloc_frame() -> Result<PhysFrame, PmmError> {
 /// Frees a `2^order`-frame block returned by [`alloc_frames`] with the same
 /// `order`.
 pub fn free_frames(frame: PhysFrame, order: usize) -> Result<(), PmmError> {
-    PMM.lock().as_ref().ok_or(PmmError::NotReady)?.validate_free(frame, order)?;
-
-    // Restore ordinary memory before freeing the block. This runs unlocked:
-    // a remap may need a TLB shootdown, which must not be sent with interrupts
-    // masked. The block is still allocated, so nobody else can be handed it.
-    let block = PhysRange::new(frame.addr(), FRAME_SIZE << order);
-    mmu::remap_normal(block).map_err(PmmError::MappingFailed)?;
-
-    // `free` validates again.
     PMM.lock().as_mut().ok_or(PmmError::NotReady)?.free(frame, order)
 }
 

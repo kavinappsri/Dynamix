@@ -21,7 +21,7 @@ use core::panic::PanicInfo;
 #[cfg(feature = "selftest")]
 use crate::global::HEAP;
 #[cfg(feature = "selftest")]
-use crate::selftest::{heap_test, irq_test, sched_test, time_test, timer_test, work_test};
+use crate::selftest::{heap_test, irq_test, mmu_test, sched_test, time_test, timer_test, work_test};
 use crate::io::{Broadcast, InputStream, OutputStream, SerialStream, StreamWriter};
 use crate::keyboard::KeyboardStream;
 use crate::text_display::TextDisplay;
@@ -67,14 +67,12 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
     // exceptions initialized first
     dx_kcore::runtime::fault::init();
 
-    dx_arch::arch::mmu::init().expect("MMU init failed");
-
     let hardware = boot_info.hardware.as_ref();
     
     if let Some(fb) = boot_info.framebuffer {
-        let window = PhysRange::new(PhysAddr::new(fb.base()), fb.size());
-        if dx_arch::arch::mmu::map_normal_nc(window).is_ok() {
-            dx_kcore::runtime::fault::set_framebuffer(fb);
+        let pixels = PhysRange::new(PhysAddr::new(fb.base()), fb.size());
+        if let Ok(address) = dx_arch::arch::mmu::map_normal_nc(pixels) {
+            dx_kcore::runtime::fault::set_framebuffer(fb.mapped_at(address));
         }
     }
 
@@ -144,6 +142,7 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
 
     #[cfg(feature = "selftest")]
     {
+        report_selftest(&mut log, "MMU", mmu_test::run());
         report_selftest(&mut log, "Heap", heap_test::run(&HEAP));
         report_selftest(&mut log, "Timer", time_test::run());
     }

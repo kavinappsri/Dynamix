@@ -535,10 +535,6 @@ fn schedule_irqs_off() {
     let mut rq = here.rq.lock();
     let prev = rq.running.take().expect("scheduler running without a task");
 
-    if !prev.stack_intact() {
-        panic!("kernel stack overflow in task {} ({})", prev.id(), prev.name());
-    }
-
     let still_runnable = match prev.state.load(Ordering::Acquire) {
         // Remain runnable if a wake-up changed BLOCKING back to RUNNING.
         state::BLOCKING => prev

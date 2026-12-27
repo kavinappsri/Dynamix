@@ -1,5 +1,7 @@
 //! Kernel heap
 
+use dx_arch::arch::mmu;
+use dx_base::mem::addr::VirtAddr;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -60,6 +62,11 @@ fn order_for(frames: usize) -> usize {
     frames.next_power_of_two().trailing_zeros() as usize
 }
 
+/// The PMM frame behind a pointer this heap got from [`alloc_pages`].
+fn frame_of(address: usize) -> pmm::PhysFrame {
+    pmm::PhysFrame::from_addr(mmu::virt_to_phys(VirtAddr::new(address)))
+}
+
 /// Returns frames `start..end` of the allocation at `base` to the PMM.
 fn free_frame_range(base: usize, start: usize, end: usize) {
     let mut at = start;
@@ -69,7 +76,7 @@ fn free_frame_range(base: usize, start: usize, end: usize) {
         if at > 0 {
             piece = piece.min(1 << at.trailing_zeros());
         }
-        let frame = pmm::PhysFrame::from_addr(dx_base::mem::addr::PhysAddr::new(base + at * FRAME_SIZE));
+        let frame = frame_of(base + at * FRAME_SIZE);
         // Failure indicates corrupt heap bookkeeping.
         let result = pmm::free_frames(frame, piece.trailing_zeros() as usize);
         debug_assert!(result.is_ok(), "heap: PMM rejected a free: {result:?}");
@@ -162,7 +169,7 @@ fn alloc_pages(order: usize) -> *mut u8 {
             return ptr::null_mut();
         };
 
-        let addr = frame.addr().as_usize();
+        let addr = mmu::phys_to_virt(frame.addr()).as_usize();
 
         if addr != 0 {
             return addr as *mut u8;
@@ -246,7 +253,7 @@ impl SmallHeap {
                 }
 
                 if count == per_frame {
-                    let frame = pmm::PhysFrame::from_addr(dx_base::mem::addr::PhysAddr::new(base));
+                    let frame = frame_of(base);
                     if pmm::free_frames(frame, 0).is_ok() {
                         self.frames -= 1;
                         released += 1;

@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use dx_base::firmware::boot_info::HardwareDescription;
-use dx_base::mem::addr::PhysRange;
+use dx_base::mem::addr::{PhysRange, VirtAddr};
 use dx_arch::arch::mmu;
 use dx_kcore::runtime::interrupts::{self, Irq, IrqError, IrqHandle, IrqStatus};
 use dx_base::util::mmio::Mmio;
@@ -77,15 +77,18 @@ pub enum Resource {
 #[derive(Clone, Copy, Debug)]
 pub struct DeviceMem {
     range: PhysRange,
+    base: VirtAddr,
 }
 
 impl DeviceMem {
+    /// Where the window is in physical memory.
     pub const fn range(&self) -> PhysRange {
         self.range
     }
 
-    pub const fn base(&self) -> usize {
-        self.range.start().as_usize()
+    /// Where the CPU accesses it.
+    pub const fn base(&self) -> VirtAddr {
+        self.base
     }
 
     pub const fn len(&self) -> usize {
@@ -99,7 +102,7 @@ impl DeviceMem {
     /// Creates an MMIO handle for this window.
     pub fn mmio(&self) -> Mmio {
         // SAFETY: this firmware-described window was mapped as device memory when created.
-        unsafe { Mmio::new(self.base()) }
+        unsafe { Mmio::new(self.base.as_usize()) }
     }
 }
 
@@ -249,8 +252,8 @@ impl Device {
             .nth(index)
             .ok_or(ProbeError::MissingResource)?;
 
-        mmu::map_device(range).map_err(|_| ProbeError::MappingFailed)?;
-        Ok(DeviceMem { range })
+        let base = mmu::map_device(range).map_err(|_| ProbeError::MappingFailed)?;
+        Ok(DeviceMem { range, base })
     }
 
     /// Maps the described memory window at physical address `base`.
@@ -264,8 +267,8 @@ impl Device {
             })
             .ok_or(ProbeError::MissingResource)?;
 
-        mmu::map_device(range).map_err(|_| ProbeError::MappingFailed)?;
-        Ok(DeviceMem { range })
+        let base = mmu::map_device(range).map_err(|_| ProbeError::MappingFailed)?;
+        Ok(DeviceMem { range, base })
     }
 
     /// Returns the `index`th I/O port window.

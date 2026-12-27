@@ -1,5 +1,6 @@
 //! Firmware-provided linear framebuffer.
 
+use crate::mem::addr::VirtAddr;
 use crate::util::error::impl_error;
 
 /// A pixel-addressable framebuffer.
@@ -65,6 +66,8 @@ impl PixelFormat {
 #[derive(Clone, Copy, Debug)]
 pub struct FirmwareFramebuffer {
     base: usize,
+    /// Where the pixels are accessed; `base` until [`mapped_at`](Self::mapped_at).
+    pixels: usize,
     size: usize,
     width: usize,
     height: usize,
@@ -83,12 +86,17 @@ impl FirmwareFramebuffer {
         if last_pixel.checked_mul(size_of::<u32>())? > size {
             return None;
         }
-        Some(Self { base, size, width, height, stride, format })
+        Some(Self { base, pixels: base, size, width, height, stride, format })
     }
 
     /// Physical address of pixel (0, 0).
     pub const fn base(&self) -> usize {
         self.base
+    }
+
+    /// The same framebuffer, drawn to through the mapping at `address`.
+    pub fn mapped_at(self, address: VirtAddr) -> Self {
+        Self { pixels: address.as_usize(), ..self }
     }
 
     /// Size in bytes of the region starting at [`base`](Self::base).
@@ -109,7 +117,7 @@ impl FirmwareFramebuffer {
     fn put(&self, x: usize, y: usize, encoded: u32) {
         debug_assert!(x < self.width && y < self.height);
         // SAFETY: `new` checked the bounds; the caller guarantees mapped, writable memory.
-        unsafe { (self.base as *mut u32).add(y * self.stride + x).write_volatile(encoded) };
+        unsafe { (self.pixels as *mut u32).add(y * self.stride + x).write_volatile(encoded) };
     }
 
     /// Fills every visible pixel with a `0x00RRGGBB` color.

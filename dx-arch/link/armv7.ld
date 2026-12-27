@@ -4,7 +4,7 @@ ENTRY(_start)
 NOMINAL_LMA = 0x200000;
 
 /* Virtual link address for every symbol in this linker */
-KERNEL_VMA = 0x80000000;
+KERNEL_VMA = 0xF0000000;
 
 /* Device table size -- L2 (small page) tables live here, 1KB each, 1KB-aligned */
 _device_table_size = 64 * 1024;
@@ -24,6 +24,10 @@ SECTIONS {
         *(.text*)
     }
 
+    /* Each permission change starts on its own page. */
+    . = ALIGN(4096);
+    _rodata_start = .;
+
     .rodata : AT(NOMINAL_LMA + (ADDR(.rodata) - _kernel_vma_start))
     {
         *(.rodata*)
@@ -38,6 +42,9 @@ SECTIONS {
         __stop_drivers = .;
     }
 
+    . = ALIGN(4096);
+    _data_start = .;
+
     .data : AT(NOMINAL_LMA + (ADDR(.data) - _kernel_vma_start))
     {
         *(.data*)
@@ -51,6 +58,11 @@ SECTIONS {
         . = ALIGN(4);
         _bss_end = .;
     }
+
+    /* Left unmapped, so that overflowing the boot stack faults. */
+    . = ALIGN(4096);
+    _stack_guard = .;
+    . += 4096;
 
     .stack (NOLOAD) :
     {

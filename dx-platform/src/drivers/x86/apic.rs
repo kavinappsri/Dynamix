@@ -532,9 +532,10 @@ fn init(dev: &Device) -> Result<&'static dyn InterruptController, IrqError> {
         Lapic::X2apic
     } else {
         let base = (base_msr & 0xFFFF_F000) as usize;
-        mmu::map_device(PhysRange::new(PhysAddr::new(base), 0x1000)).map_err(|_| IrqError::InitFailed)?;
+        let registers = mmu::map_device(PhysRange::new(PhysAddr::new(base), 0x1000))
+            .map_err(|_| IrqError::InitFailed)?;
         // SAFETY: just mapped as device memory.
-        Lapic::Xapic(unsafe { Mmio::new(base) })
+        Lapic::Xapic(unsafe { Mmio::new(registers.as_usize()) })
     };
 
     let mut ioapics = [None::<IoApic>; MAX_IOAPICS];

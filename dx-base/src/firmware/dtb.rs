@@ -268,9 +268,9 @@ impl<'a> Dtb<'a> {
         self.find_path(path)
     }
 
-    /// The range the blob itself occupies.
-    pub fn physical_range(&self) -> PhysRange {
-        PhysRange::new(PhysAddr::new(self.slice.as_ptr() as usize), self.slice.len())
+    /// Length of the blob in bytes.
+    pub fn size(&self) -> usize {
+        self.slice.len()
     }
 }
 

@@ -1,7 +1,8 @@
 //! QEMU firmware configuration (`fw_cfg`) device.
 
 use dx_base::util::error::impl_error;
-use dx_arch::arch::mmu::va_to_pa;
+use dx_arch::arch::mmu::virt_to_phys;
+use dx_base::mem::addr::VirtAddr;
 use core::{
     mem::size_of,
     sync::atomic::{Ordering, compiler_fence},
@@ -99,12 +100,12 @@ impl FwCfg {
         let mut access = DmaAccess {
             control: (((u32::from(selector)) << 16) | DMA_CONTROL_SELECT_AND_WRITE).to_be(),
             length: length.to_be(),
-            address: (va_to_pa(object as *const T as usize) as u64).to_be(),
+            address: dma_address(object).to_be(),
         };
 
         compiler_fence(Ordering::SeqCst);
         self.registers
-            .write64(DMA, (va_to_pa(&mut access as *mut DmaAccess as usize) as u64).to_be());
+            .write64(DMA, dma_address(&mut access).to_be());
 
         while u32::from_be(unsafe { core::ptr::read_volatile(&access.control) }) & !1 != 0 {
             core::hint::spin_loop();
@@ -142,4 +143,9 @@ driver! {
     name: "fw-cfg",
     matches: [Match::Fdt("qemu,fw-cfg-mmio")],
     probe: probe,
+}
+
+/// The address the device uses to reach `object`.
+fn dma_address<T>(object: *const T) -> u64 {
+    virt_to_phys(VirtAddr::from_ptr(object)).as_usize() as u64
 }

@@ -162,12 +162,13 @@ impl Rk312xVop {
         let framebuffer_pa = frame.addr().as_usize();
         let buffer = PhysRange::new(frame.addr(), pmm::FRAME_SIZE << FRAMEBUFFER_ORDER);
 
-        if mmu::remap_normal_nc(buffer).is_err() {
+        // The panel reads memory directly, so draw through an uncached mapping.
+        let Ok(mapped) = mmu::map_normal_nc(buffer) else {
             let _ = pmm::free_frames(frame, FRAMEBUFFER_ORDER);
             return Err(ProbeError::MappingFailed);
-        }
+        };
 
-        let pixels = framebuffer_pa as *mut u32;
+        let pixels: *mut u32 = mapped.as_mut_ptr();
         unsafe { core::ptr::write_bytes(pixels, 0, PIXEL_COUNT) };
 
 

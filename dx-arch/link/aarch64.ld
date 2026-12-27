@@ -25,6 +25,10 @@ SECTIONS
         *(.text*)
     }
 
+    /* Each permission change starts on its own page. */
+    . = ALIGN(4096);
+    _rodata_start = .;
+
     .rodata : AT(NOMINAL_LMA + (ADDR(.rodata) - _kernel_vma_start))
     {
         *(.rodata*)
@@ -38,6 +42,9 @@ SECTIONS
         KEEP(*(.drivers))
         __stop_drivers = .;
     }
+
+    . = ALIGN(4096);
+    _data_start = .;
 
     .data : AT(NOMINAL_LMA + (ADDR(.data) - _kernel_vma_start))
     {
@@ -53,6 +60,11 @@ SECTIONS
         _bss_end = .;
     }
 
+    /* Left unmapped, so that overflowing the boot stack faults. */
+    . = ALIGN(4096);
+    _stack_guard = .;
+    . += 4096;
+
     .stack (NOLOAD) : AT(NOMINAL_LMA + (ADDR(.stack) - _kernel_vma_start))
     {
         . = ALIGN(16);
@@ -67,7 +79,7 @@ SECTIONS
     .boottables (NOLOAD) : AT(NOMINAL_LMA + (ADDR(.boottables) - _kernel_vma_start))
     {
         _boottables_start = .;
-        . += 4 * 4096;
+        . += 6 * 4096;
         _boottables_end = .;
     }
 

@@ -2,3 +2,5 @@
 
 pub mod addr;
 pub mod mmu_error;
+pub mod paging;
+pub mod window;

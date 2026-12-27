@@ -4,7 +4,7 @@ use core::fmt::Write;
 use core::arch::global_asm;
 use bootproto::{BootHandoff, PixelFormat as WireFormat};
 use super::handoff::paging;
-use super::handoff::stack::{BOOT_STACK, BOOT_STACK_SIZE};
+use super::handoff::stack::{BOOT_STACK, BOOT_STACK_TOP};
 use crate::arch::cpu;
 use dx_base::firmware::boot_info::{AcpiRoot, BootInfo, HardwareDescription, RegionList};
 use dx_base::framebuffer::{FirmwareFramebuffer, PixelFormat};
@@ -27,7 +27,7 @@ global_asm!(
         jmp 2b
     "#,
     stack = sym BOOT_STACK,
-    stack_size = const BOOT_STACK_SIZE,
+    stack_size = const BOOT_STACK_TOP,
     entry = sym x86_entry,
 );
 
@@ -68,6 +68,7 @@ unsafe extern "C" fn x86_entry(handoff: *const BootHandoff) -> ! {
     }
 
     let boot = boot_info(&handoff);
+    let memory_regions = boot.memory_regions;
 
     // SAFETY: first and only call
     crate::boot::store(boot);
@@ -77,6 +78,9 @@ unsafe extern "C" fn x86_entry(handoff: *const BootHandoff) -> ! {
         Ok(prepared) => {
             // SAFETY: `prepared` was just built for this image.
             unsafe { paging::activate(prepared) };
+            if let Err(error) = crate::arch::mmu::init(memory_regions.as_slice()) {
+                early_failure(format_args!("cannot map memory: {error:?}"));
+            }
             // SAFETY: stored above; the boot info is complete.
             unsafe { crate::boot::enter_kernel() }
         }
@@ -110,6 +114,8 @@ fn check_image(handoff: &BootHandoff) -> Result<(), ImageMismatch> {
 /// The arch-neutral view of the handoff.
 fn boot_info(handoff: &BootHandoff) -> BootInfo<'static> {
     let mut boot = BootInfo::empty();
+    // Secondary CPUs start from here, so the allocator must not hand it out.
+    boot.hardware_reserved_range = Some(super::smp::TRAMPOLINE_PAGE);
 
     boot.memory_regions = RegionList::from_fill(|out| {
         let mut written = 0;

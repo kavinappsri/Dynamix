@@ -25,8 +25,7 @@ pub const FIRST_EXTERNAL_VECTOR: u64 = 32;
 const GATE_PRESENT_INTERRUPT: u8 = 0x8E; // present, DPL0, 64-bit interrupt gate
 const VECTOR_BREAKPOINT: u64 = 3;
 
-/// Register state at the time of the exception; layout must match
-/// `vectors.s` (GPRs pushed in reverse, then the hardware frame).
+/// Register state at the time of the exception
 #[repr(C)]
 pub struct ExceptionContext {
     pub r15: u64,
@@ -132,9 +131,6 @@ const NAMES: [&str; 32] = [
 ];
 
 /// Installs the boot CPU's GDT and TSS, builds the shared IDT, and loads it.
-///
-/// Call once, on the boot CPU, with interrupts masked, before any other CPU
-/// starts. Other CPUs run [`init_this_cpu`].
 pub fn init() {
     // SAFETY: boot CPU, interrupts masked, higher-half code. The stub table
     // holds relocated (higher-half) addresses by the time we run.
@@ -265,7 +261,8 @@ pub extern "C" fn x86_exception_handler(ctx: &mut ExceptionContext) {
         kind: NAMES.get(ctx.vector as usize).copied().unwrap_or("unknown"),
         cause: &cause,
         pc: Some(ctx.rip as usize),
-        fault_addr: (ctx.vector == 14).then(|| read_cr2() as usize),
+        // A double fault from a stack overflow leaves the address in CR2.
+        fault_addr: matches!(ctx.vector, 8 | 14).then(|| read_cr2() as usize),
         registers: Some(&registers),
         frame_pointer: ctx.rbp as usize,
         link_register: None,

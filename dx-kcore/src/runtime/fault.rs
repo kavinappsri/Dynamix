@@ -101,6 +101,9 @@ pub fn print(report: &FaultReport<'_>) {
     }
     if let Some(addr) = report.fault_addr {
         let _ = writeln!(out, "addr  : {}", Hex(addr));
+        if dx_arch::arch::mmu::is_stack_guard(addr) {
+            let _ = writeln!(out, "note  : kernel stack overflow (the address is a guard page)");
+        }
     }
     if let Some(registers) = report.registers {
         let _ = writeln!(out, "registers:");

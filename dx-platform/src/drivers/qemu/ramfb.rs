@@ -1,5 +1,6 @@
 //! QEMU RAM framebuffer driver.
 
+use dx_arch::arch::mmu;
 use core::mem::size_of;
 
 use crate::device::class::framebuffer::FramebufferError::{DestinationOutOfBounds, DimensionsOverflow, SourceTooSmall};
@@ -54,14 +55,13 @@ impl RamFb {
             .ok_or(ProbeError::NotPresent)?;
 
         let frame = pmm::alloc_frames(FRAMEBUFFER_ORDER).map_err(|_| ProbeError::MappingFailed)?;
-        // Allocated RAM is identity-mapped.
-        let address = frame.addr().as_usize();
-        let pixels = address as *mut u32;
+        // Allocated RAM is in the direct map; the device takes the physical address.
+        let pixels: *mut u32 = mmu::phys_to_virt(frame.addr()).as_mut_ptr();
         // SAFETY: the block is ours, mapped, and `PIXEL_COUNT` pixels fit in it.
         unsafe { core::ptr::write_bytes(pixels, 0, PIXEL_COUNT) };
 
         let config = RamFbConfig {
-            address: (address as u64).to_be(),
+            address: (frame.addr().as_usize() as u64).to_be(),
             fourcc: XRGB8888.to_be(),
             flags: 0,
             width: (WIDTH as u32).to_be(),

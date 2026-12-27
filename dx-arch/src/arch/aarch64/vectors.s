@@ -73,7 +73,22 @@
 /* Report a fatal exception and halt. */
 .macro FAULT_ENTRY source, kind
 fault_\source\()_\kind:
+     /* thread regs can be used as scratch bcuz this path never returns */
+    msr tpidr_el0, x0
+    mov x0, sp
+    msr tpidrro_el0, x0
+    adrp x0, aarch64_fault_stacks
+    add x0, x0, :lo12:aarch64_fault_stacks
+    mov sp, x0
+    mrs x0, mpidr_el1
+    and x0, x0, #7
+    add x0, x0, #1
+    lsl x0, x0, #14
+    add sp, sp, x0
+    mrs x0, tpidr_el0
     SAVE_CONTEXT
+    mrs x0, tpidrro_el0
+    str x0, [sp, #280]
     mov x0, sp
     mov x1, #\source
     mov x2, #\kind
@@ -177,3 +192,9 @@ irq_entry_el1:
 
     RESTORE_CONTEXT
     eret
+
+/* 16 KiB for each of 8 CPUs. */
+.section .bss.fault_stacks, "aw", %nobits
+.balign 16
+aarch64_fault_stacks:
+    .skip 8 * 16384

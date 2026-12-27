@@ -30,3 +30,7 @@ required-features = ["host-tests"]
 [[test]]
 name = "memory"
 required-features = ["host-tests"]
+
+[[test]]
+name = "paging"
+required-features = ["host-tests"]

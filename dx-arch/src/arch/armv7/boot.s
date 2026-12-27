@@ -45,8 +45,8 @@ _zero_boottables_done:
     mov r4, r12                    /* r4 = TTBR0 L1 base (physical) */
     add r5, r12, #0x4000           /* r5 = TTBR1 L1 base (physical) */
 
-    /* Normal, write-back, shareable section attributes. */
-    ldr r0, =0x00011c0e
+    /* Normal, write-back, shareable section attributes, kernel RW. */
+    ldr r0, =0x0001140e
 
     /* Align the physical load address to a section. */
     lsr r7, r10, #20
@@ -87,7 +87,7 @@ _skip_dtb_map:
     mov r2, #32
     mov r3, r10                    /* Actual physical address of _start. */
     add r8, r5, #0x4000            /* First 1 KiB TTBR1 L2 table. */
-    ldr r0, =0x0000047e            /* Normal WB/WA, shareable, full RW. */
+    ldr r0, =0x0000045e            /* Normal WB/WA, shareable, kernel RW. */
 
 _ttbr1_l1_loop:
     /* L1 coarse-table descriptor, domain 0. */
@@ -242,3 +242,17 @@ _secondary_entry:
     mov r0, r12                    // cpu_index
     bx r11
 .ltorg
+
+.section .text.boot, "ax"
+.arm
+.global dynamix_replace_ttbr1
+dynamix_replace_ttbr1:
+    mcr p15, 0, r1, c2, c0, 1       /* TTBR1 = empty */
+    isb
+    mov r2, #0
+    mcr p15, 0, r2, c8, c7, 0       /* TLBIALL */
+    dsb
+    isb
+    mcr p15, 0, r0, c2, c0, 1       /* TTBR1 = new */
+    isb
+    bx lr

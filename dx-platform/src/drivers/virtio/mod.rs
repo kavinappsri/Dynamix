@@ -6,6 +6,8 @@
 #[cfg(feature = "driver-virtio-input")]
 mod input;
 
+use dx_arch::arch::mmu;
+use dx_base::mem::addr::{PhysAddr, VirtAddr};
 use core::sync::atomic::{AtomicU16, Ordering, fence};
 
 use crate::driver;
@@ -146,6 +148,7 @@ const SCRATCH_OFFSET: usize = pmm::FRAME_SIZE + 512;
 pub(crate) struct Queue {
     index: u16,
     base: usize,
+    phys: PhysAddr,
     last_used: AtomicU16,
     avail_idx: AtomicU16,
 }
@@ -164,17 +167,20 @@ impl Queue {
         }
 
         let frame = pmm::alloc_frames(1).map_err(|_| ProbeError::MappingFailed)?;
-        let base = frame.addr().as_usize();
-        // SAFETY: two frames from the physical allocator, identity mapped and ours.
+        // The CPU uses `base`; the device is given `phys`.
+        let phys = frame.addr();
+        let base = mmu::phys_to_virt(phys).as_usize();
+        // SAFETY: two frames from the physical allocator, direct-mapped and ours.
         unsafe { core::ptr::write_bytes(base as *mut u8, 0, 2 * pmm::FRAME_SIZE) };
-        let queue = Queue { index, base, last_used: AtomicU16::new(0), avail_idx: AtomicU16::new(0) };
+        let queue = Queue { index, base, phys, last_used: AtomicU16::new(0), avail_idx: AtomicU16::new(0) };
 
         regs.write32(QUEUE_NUM, u32::from(QUEUE_SIZE));
+        let device = phys.as_usize();
         if transport.modern {
             for (offset, address) in [
-                (QUEUE_DESC_LOW, base),
-                (QUEUE_DRIVER_LOW, base + Self::AVAIL),
-                (QUEUE_DEVICE_LOW, base + Self::USED),
+                (QUEUE_DESC_LOW, device),
+                (QUEUE_DRIVER_LOW, device + Self::AVAIL),
+                (QUEUE_DEVICE_LOW, device + Self::USED),
             ] {
                 regs.write32(offset, address as u32);
                 regs.write32(offset + 4, ((address as u64) >> 32) as u32);
@@ -182,23 +188,25 @@ impl Queue {
             regs.write32(QUEUE_READY, 1);
         } else {
             regs.write32(QUEUE_ALIGN, pmm::FRAME_SIZE as u32);
-            regs.write32(QUEUE_PFN, (base >> 12) as u32);
+            regs.write32(QUEUE_PFN, (device >> 12) as u32);
         }
         Ok(queue)
     }
 
-    /// Start of the buffer area after the rings.
-    pub(crate) fn scratch(&self) -> usize {
-        self.base + SCRATCH_OFFSET
+    /// Start of the buffer area after the rings, as the CPU and the device
+    /// address it.
+    pub(crate) fn scratch(&self) -> (VirtAddr, PhysAddr) {
+        let device = PhysAddr::new(self.phys.as_usize() + SCRATCH_OFFSET);
+        (VirtAddr::new(self.base + SCRATCH_OFFSET), device)
     }
 
     /// Sets descriptor `id` to a device-writable buffer.
-    pub(crate) fn set_device_buffer(&self, id: u16, buffer: usize, len: u32) {
+    pub(crate) fn set_device_buffer(&self, id: u16, buffer: PhysAddr, len: u32) {
         let at = (self.base + usize::from(id) * 16) as *mut u8;
         // SAFETY: `id < QUEUE_SIZE` by the callers' construction, so the
         // descriptor lies inside the table.
         unsafe {
-            at.cast::<u64>().write_volatile(buffer as u64);
+            at.cast::<u64>().write_volatile(buffer.as_usize() as u64);
             at.add(8).cast::<u32>().write_volatile(len);
             at.add(12).cast::<u16>().write_volatile(DESCRIPTOR_DEVICE_WRITES);
             at.add(14).cast::<u16>().write_volatile(0);

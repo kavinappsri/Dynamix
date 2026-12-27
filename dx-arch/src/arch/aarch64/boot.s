@@ -37,9 +37,9 @@ _execution_entry:
     sub x22, x22, x21
     add x22, x22, x20
 
-    /* Clear the four boot-table pages. */
+    /* Clear the six boot-table pages. */
     mov x0, x22
-    mov x1, #(4 * 4096)
+    mov x1, #(6 * 4096)
     add x1, x0, x1                   /* end address */
 
 _zero_boottables:
@@ -59,11 +59,23 @@ _zero_boottables_done:
     add x23, x23, x20
     mov sp, x23
 
-    /* .boottables layout: TTBR0 L1/L2, then TTBR1 L1/L2. */
-    mov x24, x22                  /* x24 = TTBR0 L1 base */
-    add x25, x22, #4096           /* x25 = TTBR0 L2 base */
-    add x26, x22, #8192           /* x26 = TTBR1 L1 base */
-    add x27, x22, #12288          /* x27 = TTBR1 L2 base */
+    /* .boottables layout: TTBR0 L0/L1/L2, then TTBR1 L0/L1/L2. */
+    mov x28, x22                  /* x28 = TTBR0 L0 base */
+    add x24, x22, #4096           /* x24 = TTBR0 L1 base */
+    add x25, x22, #8192           /* x25 = TTBR0 L2 base */
+    add x9,  x22, #12288          /* x9  = TTBR1 L0 base */
+    add x26, x22, #16384          /* x26 = TTBR1 L1 base */
+    add x27, x22, #20480          /* x27 = TTBR1 L2 base */
+
+    /* Level 0 entries. */
+    lsr x1, x20, #39
+    and x1, x1, #0x1FF
+    orr x4, x24, #0b11
+    str x4, [x28, x1, lsl #3]
+    lsr x1, x21, #39
+    and x1, x1, #0x1FF
+    orr x4, x26, #0b11
+    str x4, [x9, x1, lsl #3]
 
     /* L2 block descriptor for normal RAM. */
     mov x0, #0x701
@@ -133,13 +145,14 @@ ttbr1_l2_loop:
     movk x0, #0x0044, lsl #16
     msr mair_el1, x0
 
-    movz x0, #0x3519
-    movk x0, #0xb519, lsl #16
+    /* 48-bit addresses in both halves (T0SZ = T1SZ = 16). */
+    movz x0, #0x3510
+    movk x0, #0xb510, lsl #16
     movk x0, #1, lsl #32
     msr tcr_el1, x0
 
-    msr ttbr0_el1, x24
-    msr ttbr1_el1, x26
+    msr ttbr0_el1, x28
+    msr ttbr1_el1, x9
 
     dsb ish
     isb
@@ -232,9 +245,21 @@ _secondary_entry:
     msr cpacr_el1, x8
     isb
 
-    /* The stack is identity-mapped, so its address works before and after. */
+    /* This code is identity-mapped, so it keeps running; the stack is higher up. */
     msr sctlr_el1, x5
     isb
 
     mov sp, x6
     br x7
+
+.section .text.boot, "ax"
+.global dynamix_replace_ttbr1
+dynamix_replace_ttbr1:
+    msr ttbr1_el1, x1
+    isb
+    tlbi vmalle1
+    dsb nsh
+    isb
+    msr ttbr1_el1, x0
+    isb
+    ret
