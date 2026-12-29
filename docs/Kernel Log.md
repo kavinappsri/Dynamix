@@ -61,6 +61,6 @@ Source Code:
 
 [dmesg and stats klog](/kernel/src/shell.rs)
 
-[The fault report that prints the tail](/dx-kcore/src/runtime/fault.rs)
+[The fault report that prints the tail](/kernel/src/fault.rs)
 
 [ACPICA's output, forwarded to the log](/dx-acpi/src/osl/mod.rs)

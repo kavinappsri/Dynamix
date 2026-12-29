@@ -177,7 +177,7 @@ def make_line_lookup(elf_path):
 # Log parsing
 # ----------------------------------------------------------------------------
 
-HEADER = re.compile(r"^=== DYNAMIX FAULT: (.*) ===")
+HEADER = re.compile(r"^=== DYNAMIX STAGE FRIGHT: (.*) ===")
 ANCHOR = re.compile(r"^anchor:\s*(0x[0-9a-fA-F]+)")
 FRAME = re.compile(r"^\s*#(\d+)\s+(0x[0-9a-fA-F]+)\s*(\S*)\s*$")
 
@@ -217,7 +217,7 @@ def main():
     text = open(args.log, errors="replace").read() if args.log else sys.stdin.read()
     reports = list(split_reports(text))
     if not reports:
-        sys.exit("no '=== DYNAMIX FAULT' report found in the log")
+        sys.exit("no '=== DYNAMIX STAGE FRIGHT' report found in the log")
 
     demangle = make_demangler()
     line_lookup = make_line_lookup(path) if kind == "elf" else None

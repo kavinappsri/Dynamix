@@ -232,16 +232,17 @@ fn x86_without_pat_reads_write_combining_back_as_device() {
 fn window_reuses_covered_ranges_and_separates_the_rest() {
     let mut window = Window::<4>::new(0x1000_0000, 0x2000_0000);
     let first = window.reserve(0x9000_0000, 2 * PAGE_SIZE, DEVICE).unwrap();
-    assert_eq!(window.find(0x9000_1000, PAGE_SIZE, DEVICE), Some(first + PAGE_SIZE));
-    assert_eq!(window.find(0x9000_0000, PAGE_SIZE, NC), None);
-    assert_eq!(window.find(0x9000_1000, 2 * PAGE_SIZE, DEVICE), None);
+    assert_eq!(window.acquire(0x9000_1000, PAGE_SIZE, DEVICE), Some(first + PAGE_SIZE));
+    assert_eq!(window.acquire(0x9000_0000, PAGE_SIZE, NC), None);
+    assert_eq!(window.acquire(0x9000_1000, 2 * PAGE_SIZE, DEVICE), None);
 
     // An unmapped page lies between neighbours.
     let second = window.reserve(0xA000_0000, PAGE_SIZE, DEVICE).unwrap();
     assert_eq!(second, first + 3 * PAGE_SIZE);
 
-    window.release(first, PAGE_SIZE);
-    assert_eq!(window.find(0x9000_0000, PAGE_SIZE, DEVICE), None);
+    window.retire(first, PAGE_SIZE);
+    window.free(first, 2 * PAGE_SIZE);
+    assert_eq!(window.acquire(0x9000_0000, PAGE_SIZE, DEVICE), None);
 }
 
 #[test]
@@ -252,4 +253,22 @@ fn window_aligns_large_ranges_for_blocks_and_has_limits() {
     assert_eq!(window.reserve(0, 64 * MIB, DEVICE), None, "past the end");
     window.reserve(0, PAGE_SIZE, DEVICE).unwrap();
     assert_eq!(window.reserve(PAGE_SIZE, PAGE_SIZE, DEVICE), None, "out of slots");
+}
+
+#[test]
+fn window_region_lasts_until_its_last_user_and_is_then_reused() {
+    let mut window = Window::<4>::new(0x1000_0000, 0x1100_0000);
+    let virt = window.reserve(0x9000_0000, 2 * PAGE_SIZE, DEVICE).unwrap();
+    assert_eq!(window.acquire(0x9000_1000, PAGE_SIZE, DEVICE), Some(virt + PAGE_SIZE));
+
+    assert_eq!(window.release(virt + PAGE_SIZE, PAGE_SIZE), Ok(None));
+    assert_eq!(window.release(virt, 2 * PAGE_SIZE), Ok(Some((virt, 2 * PAGE_SIZE))));
+    assert_eq!(window.release(virt, PAGE_SIZE), Err(()));
+
+    // Not found, and not handed out again, until it has been freed.
+    assert_eq!(window.acquire(0x9000_0000, PAGE_SIZE, DEVICE), None);
+    let other = window.reserve(0xA000_0000, PAGE_SIZE, DEVICE).unwrap();
+    assert!(other >= virt + 3 * PAGE_SIZE);
+    window.free(virt, 2 * PAGE_SIZE);
+    assert_eq!(window.reserve(0xB000_0000, PAGE_SIZE, DEVICE), Some(virt));
 }

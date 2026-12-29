@@ -3,19 +3,16 @@ use core::time::Duration;
 use alloc::string::String;
 
 use crate::console::Console;
-use crate::logo;
+use crate::fault::{self, CrashKind};
 use crate::global::HEAP;
 
 use dx_platform::device::class::block;
-use dx_platform::device::class::framebuffer::Framebuffer;
 use dx_platform::device::{self, Resource, State};
 use dx_kcore::mem::pmm;
-use dx_kcore::runtime::fault::{self, CrashKind};
 use dx_kcore::runtime::{klog, power, sched, timer, work};
 
 const HELP: &str = "\
 help                             this list
-fill <color|logo>                paint the screen
 stats <pmm|heap|work|sched|timer|klog>
 lslog                            print the kernel log
 lsdev [all]                      list devices
@@ -29,7 +26,7 @@ shutdown
 ";
 
 /// command loop task entry
-pub fn run(console: &mut Console, display: Option<&dyn Framebuffer>) -> ! {
+pub fn run(console: &mut Console) -> ! {
     let mut line = String::new();
 
     loop {
@@ -47,7 +44,6 @@ pub fn run(console: &mut Console, display: Option<&dyn Framebuffer>) -> ! {
 
         match command {
             "help" => console.write(HELP),
-            "fill" => fill(console, display, argument),
             "stats" => stats(console, argument),
             "lslog" => lslog(console),
             "lsdev" => lsdev(console, argument == Some("all")),
@@ -67,25 +63,6 @@ pub fn run(console: &mut Console, display: Option<&dyn Framebuffer>) -> ! {
             }
             _ => console.writeln("Unknown command, try `help`"),
         }
-    }
-}
-
-fn fill(console: &mut Console, display: Option<&dyn Framebuffer>, what: Option<&str>) {
-    let Some(display) = display else {
-        return console.writeln("No display");
-    };
-    let color = match what {
-        Some("red") => 0x00_ff_00_00,
-        Some("green") => 0x00_00_ff_00,
-        Some("blue") => 0x00_00_00_ff,
-        Some("white") => 0x00_ff_ff_ff,
-        Some("black" | "logo") => 0x00_00_00_00,
-        Some(_) => return console.writeln("Unknown color"),
-        None => return console.writeln("Usage: fill <color>"),
-    };
-    display.fill(color);
-    if what == Some("logo") {
-        let _ = logo::draw_centered(display);
     }
 }
 

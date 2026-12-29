@@ -47,31 +47,6 @@ impl InputStream for SerialStream<'_> {
 }
 
 
-#[derive(Clone, Copy)]
-pub struct Broadcast<'a> {
-    sinks: &'a [Option<&'a dyn OutputStream>],
-}
-
-impl<'a> Broadcast<'a> {
-    pub const fn new(sinks: &'a [Option<&'a dyn OutputStream>]) -> Self {
-        Self { sinks }
-    }
-}
-
-impl OutputStream for Broadcast<'_> {
-    fn write_byte(&self, byte: u8) {
-        for sink in self.sinks.iter().flatten() {
-            sink.write_byte(byte);
-        }
-    }
-
-    fn write_str(&self, text: &str) {
-        for sink in self.sinks.iter().flatten() {
-            sink.write_str(text);
-        }
-    }
-}
-
 pub struct StreamWriter<'a>(pub &'a dyn OutputStream);
 
 impl fmt::Write for StreamWriter<'_> {

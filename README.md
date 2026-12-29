@@ -38,6 +38,21 @@ serial port.
 
 The run scripts are `zsh` scripts, so you'll need `zsh` installed.
 
+### Tests
+
+The host tests run on your own machine, so name its target (i.e. `aarch64-apple-darwin` on an Apple Silicon Mac). Without
+the `host-tests` feature, none of them are run.
+
+```
+cargo test -p dynamix-hosttests --features host-tests --target <YOUR_HOST_TARGET>
+```
+
+The self-tests run inside the kernel during boot, and print whether each passed:
+
+```
+cargo run --release --target <YOUR_TARGET> --features kernel/selftest
+```
+
 For running it on actual hardware, please note first that __I ABSOLUTELY CANNOT GUARANTEE THE SAFETY OF THE DEVICE YOU'RE
 RUNNING IT ON__. This kernel is mainly for my educational purposes, and may have bugs that can brick your device. __You're 
 doing this at your own risk!!__

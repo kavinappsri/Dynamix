@@ -273,11 +273,14 @@ pub fn map_normal(range: PhysRange) -> Result<VirtAddr, MmuError> {
 fn map_window(range: PhysRange, attributes: Attributes) -> Result<VirtAddr, MmuError> {
     let (start, len) = physical_span(range)?;
     let virt = with_kernel(|kernel| {
-        if let Some(virt) = kernel.window.find(start, len, attributes) {
+        if let Some(virt) = kernel.window.acquire(start, len, attributes) {
             return Ok(virt);
         }
         let virt = kernel.window.reserve(start, len, attributes).ok_or(MmuError::OutOfTableSpace)?;
-        kernel.space().map(virt, start, len, attributes).inspect_err(|_| kernel.window.release(virt, len))?;
+        kernel.space().map(virt, start, len, attributes).inspect_err(|_| {
+            kernel.window.retire(virt, len);
+            kernel.window.free(virt, len);
+        })?;
         Ok::<_, MmuError>(virt)
     })??;
     backend::publish();
@@ -388,18 +391,47 @@ pub fn protect(start: VirtAddr, len: usize, attributes: Attributes) -> Result<()
     Ok(())
 }
 
-/// Removes mappings, all of which must exist.
+/// Removes mappings, all of which must exist, however many users they have.
 pub fn unmap(start: VirtAddr, len: usize) -> Result<(), MmuError> {
     let (start, len) = page_span(start.as_usize() as u64, len as u64)?;
     {
         let mut guard = KERNEL.lock();
         let kernel = guard.as_mut().ok_or(MmuError::MmuNotReady)?;
         kernel.space().unmap(start, len)?;
-        kernel.window.release(start, len);
+        kernel.window.retire(start, len);
         flush_local(start as usize, len as usize);
     }
+    finish_unmap(start, len)
+}
+
+/// Gives back one use of a mapping made by [`map_device`], [`map_normal_nc`] or
+/// [`map_firmware`], with the address and length it was made with. The mapping
+/// goes away with its last user. The direct map is permanent, so releasing an
+/// address in it does nothing.
+///
+/// Like [`unmap`], call with interrupts enabled once other CPUs are running.
+pub fn release(address: VirtAddr, len: usize) -> Result<(), MmuError> {
+    if (address.as_usize() as u64).wrapping_sub(backend::DIRECT_MAP_BASE) < backend::DIRECT_MAP_SIZE {
+        return Ok(());
+    }
+    let (start, len) = page_span(address.as_usize() as u64, len.max(1) as u64)?;
+    let (start, len) = {
+        let mut guard = KERNEL.lock();
+        let kernel = guard.as_mut().ok_or(MmuError::MmuNotReady)?;
+        let last = kernel.window.release(start, len).map_err(|()| MmuError::InvalidRange)?;
+        let Some((start, len)) = last else { return Ok(()) };
+        kernel.space().unmap(start, len)?;
+        flush_local(start as usize, len as usize);
+        (start, len)
+    };
+    finish_unmap(start, len)
+}
+
+/// The part of an unmap that runs outside the lock.
+fn finish_unmap(start: u64, len: u64) -> Result<(), MmuError> {
     backend::shoot_down(start as usize, len as usize);
-    Ok(())
+    // Only now may the addresses be handed out again.
+    with_kernel(|kernel| kernel.window.free(start, len))
 }
 
 /// Where `address` currently leads.

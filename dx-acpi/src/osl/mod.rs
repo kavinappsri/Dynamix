@@ -1,6 +1,7 @@
 //! ACPICA OS services layer (OSL).
 //!
-//! PCI configuration uses mechanism #1 for segment 0; ECAM is unsupported.
+//! PCI configuration goes through the kernel's PCI layer: ECAM where the
+//! firmware describes it, or else port access on x86.
 
 // ACPICA defines these PascalCase symbols.
 #![allow(non_snake_case)]
@@ -196,7 +197,9 @@ pub unsafe extern "C" fn AcpiOsFree(memory: *mut c_void) {
     }
 }
 
-/// Where `[addr, addr + len)` can be accessed.
+/// Where `[addr, addr + len)` can be accessed. The mapping stays until it is
+/// given back with [`mmu::release`]; the one-off reads and writes below keep
+/// theirs, so the next access finds it.
 fn map(addr: u64, len: u64) -> Option<VirtAddr> {
     let start = PhysAddr::new(usize::try_from(addr).ok()?);
     mmu::map_firmware(PhysRange::new(start, usize::try_from(len.max(1)).ok()?)).ok()
@@ -204,15 +207,22 @@ fn map(addr: u64, len: u64) -> Option<VirtAddr> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn AcpiOsMapMemory(where_: u64, length: u64) -> *mut c_void {
-    match map(where_, length) {
-        Some(address) if where_ != 0 => address.as_mut_ptr(),
-        _ => core::ptr::null_mut(),
+    if where_ == 0 {
+        return core::ptr::null_mut();
     }
+    map(where_, length).map_or(core::ptr::null_mut(), VirtAddr::as_mut_ptr)
 }
 
-/// Mappings are permanent.
 #[unsafe(no_mangle)]
-pub extern "C" fn AcpiOsUnmapMemory(_logical_address: *mut c_void, _size: u64) {}
+pub extern "C" fn AcpiOsUnmapMemory(logical_address: *mut c_void, size: u64) {
+    if logical_address.is_null() || (!cpu::irqs_enabled() && sched::online_cpus() > 1) {
+        return;
+    }
+    let size = usize::try_from(size).unwrap_or(usize::MAX);
+    if let Err(error) = mmu::release(VirtAddr::from_ptr(logical_address), size) {
+        klog::log(&ACPI_LOG, Level::Warn, format_args!("unmap of {logical_address:p} failed: {error}"));
+    }
+}
 
 /// # Safety
 /// `physical_address` must be writable.

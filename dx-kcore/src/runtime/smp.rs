@@ -43,6 +43,23 @@ impl From<SmpUnsupported> for SmpError {
     }
 }
 
+/// Why bringing up the CPUs stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartFailure {
+    /// The CPU that failed, unless none could be tried.
+    pub hw_id: Option<u64>,
+    pub error: SmpError,
+}
+
+impl fmt::Display for StartFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.hw_id {
+            Some(hw_id) => write!(f, "CPU with hardware ID {hw_id:#x} not started: {}", self.error),
+            None => write!(f, "Secondary CPUs not started: {}", self.error),
+        }
+    }
+}
+
 pub trait CpuStarter: Sync {
     fn start(&self, hw_id: u64, start: CpuStart) -> Result<(), SmpError>;
 }
@@ -59,25 +76,29 @@ pub fn boot_hw_id() -> u64 {
 }
 
 /// Starts all CPU's in given hardware id's. Returns how many are running now, skips
-/// boot cpu
-pub fn start_cpus(hw_ids: &[u64]) -> Result<usize, SmpError> {
-    let starter = STARTER.get().ok_or(SmpError::NoStarter)?;
+/// boot cpu. Stops at the first that fails.
+pub fn start_cpus(hw_ids: &[u64]) -> Result<usize, StartFailure> {
+    let starter = *STARTER.get().ok_or(StartFailure { hw_id: None, error: SmpError::NoStarter })?;
     let boot = boot_hw_id();
     let mut started = 0;
     for &hw_id in hw_ids.iter().filter(|&&id| id != boot) {
-        let index = sched::online_cpus();
-        if index >= MAX_CPUS {
-            return Err(SmpError::TooManyCpus);
-        }
-        let stack_top = allocate_stack();
-        let start = smp::prepare_cpu(index, stack_top, secondary_entry)?;
-        starter.start(hw_id, start)?;
-        wait_until_online(index)?;
+        start_cpu(starter, hw_id).map_err(|error| StartFailure { hw_id: Some(hw_id), error })?;
         started += 1;
     }
     // Only now: a CPU that failed to answer may still arrive later.
     smp::finish_bringup();
     Ok(started)
+}
+
+fn start_cpu(starter: &dyn CpuStarter, hw_id: u64) -> Result<(), SmpError> {
+    let index = sched::online_cpus();
+    if index >= MAX_CPUS {
+        return Err(SmpError::TooManyCpus);
+    }
+    let stack_top = allocate_stack();
+    let start = smp::prepare_cpu(index, stack_top, secondary_entry)?;
+    starter.start(hw_id, start)?;
+    wait_until_online(index)
 }
 
 /// A stack for a CPU to run on for as long as the kernel does.

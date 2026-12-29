@@ -39,7 +39,7 @@ pub trait BlockDevice: Send + Sync {
     /// Checks a transfer of `length` bytes at block `first` against the size of
     /// the device. For implementations.
     fn check_range(&self, first: u64, length: usize) -> Result<(), BlockError> {
-        if length % self.block_size() != 0 {
+        if !length.is_multiple_of(self.block_size()) {
             return Err(BlockError::BadBuffer);
         }
         let blocks = (length / self.block_size()) as u64;

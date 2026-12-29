@@ -97,7 +97,7 @@ fn ecam(address: Address, offset: u16) -> Result<Option<(Mmio, usize)>, Error> {
 }
 
 fn check(address: Address, offset: u16, width: u16) -> Result<(), Error> {
-    let fits = offset % width == 0 && offset <= CONFIG_SIZE - width;
+    let fits = offset.is_multiple_of(width) && offset <= CONFIG_SIZE - width;
     if fits && address.device < 32 && address.function < 8 {
         Ok(())
     } else {

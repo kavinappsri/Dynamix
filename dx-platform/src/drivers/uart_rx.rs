@@ -35,6 +35,12 @@ impl RxBuffer {
     }
 }
 
+impl Default for RxBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// A UART that can interrupt when it receives.
 pub trait InterruptReceiver: Sync {
     fn receive_buffer(&self) -> &RxBuffer;

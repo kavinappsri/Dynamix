@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "acpica-sys"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "bindgen",
  "cc",
@@ -46,7 +46,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
 name = "bootproto"
-version = "0.1.5"
+version = "0.2.0"
 
 [[package]]
 name = "cc"
@@ -86,7 +86,7 @@ dependencies = [
 
 [[package]]
 name = "dx-acpi"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "acpica-sys",
  "dx-arch",
@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "dx-arch"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "bootproto",
  "dx-base",
@@ -104,18 +104,18 @@ dependencies = [
 
 [[package]]
 name = "dx-arch-host"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "dx-base",
 ]
 
 [[package]]
 name = "dx-base"
-version = "0.1.5"
+version = "0.2.0"
 
 [[package]]
 name = "dx-kcore"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "dx-arch",
  "dx-base",
@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "dx-platform"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "dx-acpi",
  "dx-arch",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "dynamix-hosttests"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "dx-arch-host",
  "dx-base",
@@ -153,7 +153,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "kernel"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "dx-arch",
  "dx-base",
@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "loader"
-version = "0.1.5"
+version = "0.2.0"
 dependencies = [
  "bootproto",
 ]

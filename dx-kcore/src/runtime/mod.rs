@@ -2,7 +2,6 @@
 
 pub mod block;
 pub mod console;
-pub mod fault;
 pub mod interrupts;
 pub mod ipi;
 pub mod klog;
