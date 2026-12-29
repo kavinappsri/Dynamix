@@ -1,6 +1,25 @@
+[workspace.package]
+version = "0.2.0"
+
 [workspace]
 members = [
-    "hal",
+    "acpica-sys",
+    "dx-base",
+    "dx-arch",
+    "dx-kcore",
+    "dx-acpi",
+    "dx-platform",
+    "kernel",
+    "hosttests",
+    "bootproto"
+, "loader"]
+default-members = [
+    "acpica-sys",
+    "dx-base",
+    "dx-arch",
+    "dx-kcore",
+    "dx-acpi",
+    "dx-platform",
     "kernel"
 ]
 resolver = "2"
@@ -11,3 +30,4 @@ debug = true
 
 [profile.release]
 panic = "abort"
+lto = "thin"

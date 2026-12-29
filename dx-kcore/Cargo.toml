@@ -1,0 +1,12 @@
+[package]
+name = "dx-kcore"
+version.workspace = true
+edition = "2024"
+
+[lib]
+test = false
+bench = false
+
+[dependencies]
+dx-arch = { path = "../dx-arch" }
+dx-base = { path = "../dx-base" }

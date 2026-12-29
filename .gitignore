@@ -3,7 +3,7 @@
 
 #macOS
 .DS_Store
-*.__MACOSX/
+__MACOSX/
 
 # Python
 __pycache__/
@@ -15,13 +15,12 @@ dynamix_asm.log
 dynamix_asm_v7.log
 /dynamix64.log
 
-
 # Device-specific research
 Device_Docs/
 
 # Added by cargo
 /target
-/.cargo/
+/kernel/target
 
 # Misc
 Archive.zip
@@ -29,6 +28,6 @@ digest.txt
 ovmf/
 /esp/
 *.bin
+.lldbinit
 
-
-/Cargo.lock
+/scripts/spcr.aml

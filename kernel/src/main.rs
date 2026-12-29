@@ -5,211 +5,79 @@
 
 extern crate alloc;
 
-/// Polled console input and output over a HAL serial device.
+pub mod boot;
 pub mod console;
-/// Embedded boot-logo rendering.
-pub mod logo;
-/// The UART command shell.
-pub mod shell;
+pub mod fault;
+pub mod font;
 mod global;
+pub mod io;
+pub mod keyboard;
+pub mod output;
 pub mod selftest;
+pub mod shell;
+pub mod text_display;
 
-use core::fmt::Write;
 use core::panic::PanicInfo;
 
-use crate::global::*;
+use dx_arch::arch::cpu;
+use dx_base::firmware::boot_info::BootInfo;
+use dx_kcore::runtime::klog::Level;
+use dx_platform::device::class::{keyboard as keyboards, serial};
 
-use hal::Framebuffer;
-use hal::driver_traits::serial::SerialWriter;
-use hal::services::addr::{PhysAddr, PhysRange};
-use hal::services::boot_info::BootInfo;
-use hal::services::cpu;
-use hal::services::framebuffer::FirmwareFramebuffer;
-use selftest::{heap_test, irq_test};
+use crate::boot::BootError;
+use crate::console::Console;
+use crate::io::{InputStream, SerialStream};
+use crate::keyboard::KeyboardStream;
+use crate::output::status;
 
-/// Colors are `0x00RRGGBB`; the framebuffer's pixel format is applied by the HAL.
-const COLOR_BACKGROUND: u32 = 0x00_10_14_28;
-const COLOR_RED: u32 = 0x00_FF_00_00;
-const COLOR_GREEN: u32 = 0x00_00_FF_00;
-const COLOR_BLUE: u32 = 0x00_00_00_FF;
-
-/// Every panic ends up in the HAL's fault reporter, which prints the same
-/// report as a CPU exception would (message, location, backtrace) and halts.
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    hal::services::fault::panic(info)
+    fault::panic(info)
 }
 
-/// Which bring-up steps worked; drawn as the status squares of the boot marker.
-struct BootStatus {
-    memory_map: bool,
-    hardware: bool,
-    pmm: bool,
-    power: bool,
-}
+dx_arch::entry!(kernel_main);
 
-/// Draws the "the kernel is running" marker.
-///
-/// A red, green and blue block, in that order from left to right (wrong order
-/// means the pixel format is being mis-encoded), with a row of four status
-/// squares beneath them, green when the step worked and red when it did not,
-/// left to right: memory map, device tree, physical memory manager, power.
-fn draw_boot_marker(framebuffer: &FirmwareFramebuffer, status: &BootStatus) {
-    let (width, height) = (framebuffer.width(), framebuffer.height());
-    let block = (width / 8).min(height / 4).max(1);
+fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
+    // Exceptions and the firmware's screen come first, so that a failure in
+    // anything below can be reported.
+    fault::init();
+    let framebuffer_mapped = boot_info.framebuffer.is_none_or(boot::map_firmware_framebuffer);
 
-    let left = (width - 3 * block) / 2;
-    let top = (height - block) / 2;
-    let color = |ok: bool| if ok { COLOR_GREEN } else { COLOR_RED };
+    boot::init_core(boot_info).unwrap_or_else(boot_failed);
 
-    framebuffer.fill(COLOR_BACKGROUND);
+    let hardware = boot_info.hardware.as_ref().ok_or(BootError::NoHardwareDescription).unwrap_or_else(boot_failed);
+    boot::init_devices(hardware).unwrap_or_else(boot_failed);
 
-    framebuffer.fill_rect(left, top, block, block, COLOR_RED);
-    framebuffer.fill_rect(left + block, top, block, block, COLOR_GREEN);
-    framebuffer.fill_rect(left + 2 * block, top, block, block, COLOR_BLUE);
-
-    let results = [status.memory_map, status.hardware, status.pmm, status.power];
-    let size = block / 2;
-    let gap = (3 * block).saturating_sub(results.len() * size) / (results.len() + 1);
-    let row_top = top + block + block / 4;
-    for (i, ok) in results.into_iter().enumerate() {
-        framebuffer.fill_rect(left + gap + i * (size + gap), row_top, size, size, color(ok));
+    if !framebuffer_mapped {
+        status(Level::Warn, format_args!("Firmware framebuffer could not be mapped"));
     }
-}
+    boot::report_memory(boot_info.memory_regions.as_slice().len());
+    #[cfg(feature = "selftest")]
+    boot::early_selftests();
 
-const DEV_AUTO_SHUTDOWN_MS: Option<u64> = None;
-const DEV_HEAP_SELFTEST: bool = true;
-const DEV_IRQ_SELFTEST: bool = true;
+    boot::start_interrupts(hardware).unwrap_or_else(boot_failed);
+    boot::start_scheduler().unwrap_or_else(boot_failed);
+    boot::start_secondary_cpus(hardware);
+    boot::report_power();
 
-#[unsafe(no_mangle)]
-pub fn rust_main(boot_info: &'static mut BootInfo<'static>) -> ! {
-    // Exceptions must be initialized first
-    hal::services::exceptions::init();
-
-    hal::services::mmu::init().expect("MMU init failed");
-
-    // Serial as early as the MMU allows, so later failures can be reported.
-    let hardware = boot_info.hardware.as_ref();
-    let serial = hardware.and_then(|hardware| hal::probe_serial(hardware).ok());
-
-    // Map an output device first, framebuffer in this case
-    let mut framebuffer = None;
-    if let Some(fb) = boot_info.framebuffer {
-        let window = PhysRange::new(PhysAddr::new(fb.base()), fb.size());
-        if hal::services::mmu::map_normal_nc(window).is_ok() {
-            hal::services::exceptions::set_fault_framebuffer(fb);
-            framebuffer = Some(fb);
+    // The shell reads the keyboard, or else the serial port.
+    let keyboard = keyboards::primary().map(KeyboardStream::new);
+    let uart = serial::primary().map(SerialStream);
+    let (input, name): (&dyn InputStream, _) = match (&keyboard, &uart) {
+        (Some(keyboard), _) => (keyboard, "keyboard"),
+        (None, Some(uart)) => (uart, "serial port"),
+        (None, None) => {
+            status(Level::Warn, format_args!("No shell input"));
+            cpu::hlt_frvr()
         }
-    }
-
-    // Physical memory: keep the kernel image and the hardware description
-    // out of the free pool.
-    let mut reserved = [PhysRange::EMPTY; 2];
-    let mut reserved_count = 0;
-
-    let kernel_image = hal::services::mmu::kernel_image_range();
-    if !kernel_image.is_empty() {
-        reserved[reserved_count] = kernel_image;
-        reserved_count += 1;
-    }
-    if let Some(range) = boot_info.hardware_reserved_range {
-        reserved[reserved_count] = range;
-        reserved_count += 1;
-    }
-
-    hal::services::pmm::init(boot_info.memory_regions.as_slice(), &reserved[..reserved_count]).expect("Physical memory manager init failed");
-
-
-
-    if DEV_HEAP_SELFTEST {
-        heap_test::run(&HEAP);
-        if let Some(uart) = serial {
-
-            let _ = writeln!(SerialWriter(uart), "[+] Kernel heap self-test passed: {:?}", HEAP.stats());
-        }
-    }
-
-    // Interrupt controller. Interrupts stay masked on the CPU until something
-    // needs them; the self-test unmasks them only for its own duration.
-    if let Some(hardware) = hardware {
-        match hal::services::interrupts::init(hardware) {
-            Ok(()) => {
-                if DEV_IRQ_SELFTEST {
-                    let outcome = irq_test::run();
-                    if let Some(uart) = serial {
-                        match outcome {
-                            Ok(()) => { let _ = writeln!(SerialWriter(uart), "[+] Interrupt self-test passed"); }
-                            Err(why) => { let _ = writeln!(SerialWriter(uart), "[!] Interrupt self-test FAILED: {}", why); }
-                        }
-                    }
-                }
-            }
-            Err(err) => {
-                if let Some(uart) = serial {
-                    let _ = writeln!(SerialWriter(uart), "[!] No interrupt controller: {:?}", err);
-                }
-            }
-        }
-    } else {
-        if let Some(uart) = serial {
-            let _ = writeln!(SerialWriter(uart), "[!] boot_info.hardware is None");
-        }
-    }
-
-    // SoC support drivers the display may depend on; a miss is fine.
-    if let Some(hardware) = hardware {
-        let _ = hal::driver_traits::power_domain::probe_power_domains(hardware);
-        let _ = hal::driver_traits::clocks::probe_clocks(hardware);
-    }
-
-    let power_ok = match hardware {
-        Some(hardware) => hal::services::power::init(hardware).is_ok(),
-        None => false,
     };
+    status(Level::Info, format_args!("Shell input: {name}"));
 
-    if let Some(fb) = framebuffer {
-        let status = BootStatus {
-            memory_map: !boot_info.memory_regions.is_empty(),
-            hardware: hardware.is_some(),
-            pmm: matches!(hal::services::pmm::stats(), Ok((free, _)) if free > 0),
-            power: power_ok,
-        };
-        draw_boot_marker(&fb, &status);
-    }
+    let mut console = Console::new(input, &output::OUTPUT);
+    console.writeln("Dynamix active");
+    shell::run(&mut console)
+}
 
-    // Real display driver if the platform has one, otherwise whatever the
-    // firmware left us. Probing only reports what it found; this is where
-    // the kernel decides what a miss means.
-    let display: Option<&'static dyn Framebuffer> = hardware
-        .and_then(|hardware| hal::driver_traits::framebuffer::probe_framebuffer(hardware).ok())
-        .or_else(|| hal::services::exceptions::fault_framebuffer().map(|fb| fb as &'static dyn Framebuffer));
-
-    if let (Some(uart), Some(display)) = (serial, display) {
-        let mut console = console::Console::new(uart);
-        display.fill(0x00_00_00_00);
-        if logo::draw_centered(display).is_err() {
-            let _ = writeln!(console, "[ ] Failed to draw boot logo");
-        }
-    } else if let Some(display) = display {
-        display.fill(0x00_00_00_00);
-        let _ = logo::draw_centered(display);
-    } else if let Some(fb) = framebuffer {
-        fb.fill(COLOR_RED);
-    }
-
-    if let Some(ms) = DEV_AUTO_SHUTDOWN_MS {
-        hal::services::timer::delay_ms(ms);
-        hal::services::power::system_off();
-    }
-
-    if let (Some(uart), Some(display)) = (serial, display) {
-        let mut console = console::Console::new(uart);
-        console.writeln("Dynamix active");
-
-
-
-        shell::run(&mut console, display)
-    }
-
-    cpu::hlt_frvr()
+fn boot_failed<T>(error: BootError) -> T {
+    panic!("boot failed: {error}")
 }

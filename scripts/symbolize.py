@@ -2,30 +2,6 @@
 
 Usage:
     scripts/symbolize.py <target-or-file> [logfile]
-
-<target-or-file> is one of:
-    aarch64   the newest target/aarch64-unknown-none/{release,debug}/dynamix_kernel
-    armv7     the newest target/armv7a-none-eabi/{release,debug}/dynamix_kernel
-    x64       target/dynamix_x64.map (written by the linker on every x86_64 build)
-    <path>    an ELF kernel image, or a linker .map file
-
-The log is read from `logfile`, or from stdin, so a report can be pasted or
-piped in straight from the serial console:
-
-    cargo run ... | tee serial.log          # then, after a crash:
-    scripts/symbolize.py aarch64 serial.log
-    pbpaste | scripts/symbolize.py x64      # macOS: report copied from the terminal
-
-The symbols must come from the same build that produced the log.
-
-How it works: every report ends with an `anchor:` line, the run-time address of
-the function `dynamix_fault_anchor`. Comparing that with the anchor's address
-in the symbol file gives the load slide, which is subtracted from every
-backtrace address before the lookup.
-
-Optional extras (all auto-detected):
-    rust-demangler   pip install rust-demangler    (else rustfilt, llvm-cxxfilt, c++filt)
-    file:line info   llvm-symbolizer or addr2line on PATH (ELF images only)
 """
 
 import argparse
@@ -44,8 +20,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHORTHANDS = {
     "aarch64": ["target/aarch64-unknown-none/{}/dynamix_kernel"],
     "armv7": ["target/armv7a-none-eabi/{}/dynamix_kernel"],
+    "x64": ["target/x86_64-unknown-none/{}/dynamix_kernel"],
 }
-X64_MAP = "target/dynamix_x64.map"
 
 
 # ----------------------------------------------------------------------------
@@ -122,36 +98,8 @@ def read_elf(path):
     return Symbols(entries)
 
 
-MAP_SECTION = re.compile(r"^\s*([0-9a-fA-F]{4}):[0-9a-fA-F]{8}\s+[0-9a-fA-F]+H\s+\S+\s+(CODE|DATA)\s*$")
-MAP_SYMBOL = re.compile(r"^\s*(?:\d+:\s+)?([0-9a-fA-F]{4}):([0-9a-fA-F]{8})\s+(\S+)\s+([0-9a-fA-F]{16})\s")
-
-
-def read_map(path):
-    """Code symbols from an lld-link /MAP file (MSVC style)."""
-    code_sections = set()
-    entries = []
-    with open(path, errors="replace") as f:
-        for line in f:
-            m = MAP_SECTION.match(line)
-            if m:
-                if m.group(2) == "CODE":
-                    code_sections.add(int(m.group(1), 16))
-                continue
-            m = MAP_SYMBOL.match(line)
-            if m and int(m.group(1), 16) in code_sections:
-                entries.append((int(m.group(4), 16), 0, m.group(3)))
-    if not entries:
-        raise ValueError("no code symbols found in %s (is it an lld-link /MAP file?)" % path)
-    return Symbols(entries)
-
-
 def resolve_source(arg):
     """Maps a shorthand or path to (path, kind)."""
-    if arg == "x64":
-        path = os.path.join(ROOT, X64_MAP)
-        if not os.path.exists(path):
-            sys.exit("%s not found: build the x86_64 kernel first (the linker writes it)" % X64_MAP)
-        return path, "map"
     if arg in SHORTHANDS:
         found = [p for pat in SHORTHANDS[arg] for prof in ("release", "debug")
                  for p in glob.glob(os.path.join(ROOT, pat.format(prof)))]
@@ -160,7 +108,7 @@ def resolve_source(arg):
         return max(found, key=os.path.getmtime), "elf"
     if not os.path.exists(arg):
         sys.exit("%s: no such file" % arg)
-    return arg, ("map" if arg.endswith(".map") else "elf")
+    return arg, "elf"
 
 
 # ----------------------------------------------------------------------------
@@ -209,7 +157,7 @@ def make_line_lookup(elf_path):
             continue
         # Both families print "function\nfile:line" per address with these flags.
         base = [exe, "-e", elf_path, "-f", "-C"] if "addr2line" in tool else \
-               [exe, "--obj=" + elf_path, "--functions=none", "--demangle", "--inlining=false"]
+            [exe, "--obj=" + elf_path, "--functions=none", "--demangle", "--inlining=false"]
 
         def lookup(address, base=base, tool=tool):
             try:
@@ -229,7 +177,7 @@ def make_line_lookup(elf_path):
 # Log parsing
 # ----------------------------------------------------------------------------
 
-HEADER = re.compile(r"^=== DYNAMIX FAULT: (.*) ===")
+HEADER = re.compile(r"^=== DYNAMIX STAGE FRIGHT: (.*) ===")
 ANCHOR = re.compile(r"^anchor:\s*(0x[0-9a-fA-F]+)")
 FRAME = re.compile(r"^\s*#(\d+)\s+(0x[0-9a-fA-F]+)\s*(\S*)\s*$")
 
@@ -251,13 +199,13 @@ def split_reports(text):
 def main():
     ap = argparse.ArgumentParser(description="Symbolize a Dynamix fault report.",
                                  usage="%(prog)s <aarch64|armv7|x64|file> [logfile]")
-    ap.add_argument("source", help="aarch64, armv7, x64, or a path to an ELF image / .map file")
+    ap.add_argument("source", help="aarch64, armv7, x64, or a path to an ELF image")
     ap.add_argument("log", nargs="?", help="log file (default: stdin)")
     args = ap.parse_args()
 
     path, kind = resolve_source(args.source)
     try:
-        symbols = read_map(path) if kind == "map" else read_elf(path)
+        symbols = read_elf(path)
     except ValueError as e:
         sys.exit(str(e))
     print("symbols: %s" % os.path.relpath(path))
@@ -269,7 +217,7 @@ def main():
     text = open(args.log, errors="replace").read() if args.log else sys.stdin.read()
     reports = list(split_reports(text))
     if not reports:
-        sys.exit("no '=== DYNAMIX FAULT' report found in the log")
+        sys.exit("no '=== DYNAMIX STAGE FRIGHT' report found in the log")
 
     demangle = make_demangler()
     line_lookup = make_line_lookup(path) if kind == "elf" else None

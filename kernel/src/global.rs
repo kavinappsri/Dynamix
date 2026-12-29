@@ -1,6 +1,6 @@
 //! Global variables
 
-use hal::services::heap::KernelHeap;
+use dx_kcore::mem::heap::KernelHeap;
 
 #[global_allocator]
 pub static HEAP: KernelHeap = KernelHeap::new();

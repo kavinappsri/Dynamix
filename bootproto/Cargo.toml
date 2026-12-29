@@ -1,0 +1,10 @@
+[package]
+name = "bootproto"
+version.workspace = true
+edition = "2024"
+
+[lib]
+test = false
+bench = false
+
+[dependencies]

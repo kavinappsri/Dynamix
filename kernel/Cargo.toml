@@ -1,6 +1,6 @@
 [package]
 name = "kernel"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 
 [[bin]]
@@ -9,10 +9,18 @@ bench = false
 name = "dynamix_kernel"
 path = "src/main.rs"
 
+[features]
+
+selftest = []
+
 
 [dependencies]
+dx-arch = { path = "../dx-arch" }
+dx-base = { path = "../dx-base" }
+dx-kcore = { path = "../dx-kcore" }
+
 [target.'cfg(any(target_arch = "aarch64", target_arch = "arm"))'.dependencies]
-hal = { path = "../hal", default-features = false, features = ["board-qemu-virt"] }
+dx-platform = { path = "../dx-platform", default-features = false, features = ["board-qemu-virt"] }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
-hal = { path = "../hal", default-features = false, features = ["board-qemu-x64"] }
+dx-platform = { path = "../dx-platform", default-features = false, features = ["board-qemu-x64"] }
