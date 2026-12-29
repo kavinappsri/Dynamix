@@ -1,5 +1,6 @@
 //! x86_64 setup and maintenance for [`crate::arch::mmu`].
 
+use super::msr;
 use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
@@ -220,22 +221,9 @@ fn enable_no_execute() -> bool {
     if supported {
         // SAFETY: the CPU has NXE, and setting it changes no existing mapping
         // that leaves bit 63 clear.
-        unsafe { wrmsr(IA32_EFER, rdmsr(IA32_EFER) | EFER_NXE) };
+        unsafe { msr::write(IA32_EFER, msr::read(IA32_EFER) | EFER_NXE) };
     }
     supported
-}
-
-unsafe fn rdmsr(msr: u32) -> u64 {
-    let (low, high): (u32, u32);
-    unsafe { asm!("rdmsr", in("ecx") msr, out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags)) };
-    ((high as u64) << 32) | low as u64
-}
-
-unsafe fn wrmsr(msr: u32, value: u64) {
-    unsafe {
-        asm!("wrmsr", in("ecx") msr, in("eax") value as u32, in("edx") (value >> 32) as u32,
-        options(nomem, nostack, preserves_flags))
-    };
 }
 
 /// Whether the CPU has a PAT to program.
@@ -251,9 +239,9 @@ fn pat_supported() -> bool {
 unsafe fn program_pat() {
     // SAFETY: forwarded from the caller; the TLB flush is a CR3 reload.
     unsafe {
-        let pat = rdmsr(IA32_PAT);
+        let pat = msr::read(IA32_PAT);
         let pat = (pat & !(0xFFu64 << PAT_ENTRY4_SHIFT)) | (PAT_TYPE_WC << PAT_ENTRY4_SHIFT);
-        wrmsr(IA32_PAT, pat);
+        msr::write(IA32_PAT, pat);
         // Flush the TLB so no stale entry keeps the old interpretation.
         reload_cr3();
     }

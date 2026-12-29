@@ -12,6 +12,8 @@ pub enum Match {
     /// Hardware described by an ACPI table
     AcpiTable(&'static str),
     Spawned(&'static str),
+    /// A PCI function: `pci:vvvv:dddd`, `class:ccsspp` or `class:ccss`.
+    Pci(&'static str),
 }
 
 /// A driver: what it handles, and how to start it on a device.

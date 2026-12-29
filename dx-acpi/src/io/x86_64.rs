@@ -1,7 +1,6 @@
-//! x86 port I/O and PCI configuration mechanism #1.
+//! x86 port I/O.
 
-use super::{PciError, PciLocation, Unavailable, Width};
-use dx_arch::sync::IrqSpinLock;
+use super::{Unavailable, Width};
 use dx_arch::arch::port;
 
 pub const PORT_IO: bool = true;
@@ -33,51 +32,6 @@ pub unsafe fn port_write(port: u16, width: Width, value: u32) -> Result<(), Unav
             Width::W16 => port::outw(port, value as u16),
             Width::W32 => port::outl(port, value),
         }
-    }
-    Ok(())
-}
-
-const PCI_CONFIG_ADDRESS: u16 = 0xCF8;
-const PCI_CONFIG_DATA: u16 = 0xCFC;
-
-/// Serializes access to the address/data port pair.
-static PCI_LOCK: IrqSpinLock<()> = IrqSpinLock::new(());
-
-/// Returns the dword-aligned config address for `location` and `reg`.
-fn pci_address(location: &PciLocation, reg: u32) -> Result<u32, PciError> {
-    if location.segment != 0 || reg > 0xFF {
-        // Other segments and extended config space require ECAM.
-        return Err(PciError::Unsupported);
-    }
-    if location.bus > 0xFF || location.device > 0x1F || location.function > 0x7 {
-        return Err(PciError::BadAddress);
-    }
-    Ok(0x8000_0000
-        | (u32::from(location.bus) << 16)
-        | (u32::from(location.device) << 11)
-        | (u32::from(location.function) << 8)
-        | (reg & 0xFC))
-}
-
-/// Reads the config dword containing `reg`.
-pub fn pci_read_dword(location: &PciLocation, reg: u32) -> Result<u32, PciError> {
-    let address = pci_address(location, reg)?;
-    let _guard = PCI_LOCK.lock();
-    // SAFETY: these are the standard PCI configuration mechanism #1 ports.
-    Ok(unsafe {
-        port::outl(PCI_CONFIG_ADDRESS, address);
-        port::inl(PCI_CONFIG_DATA)
-    })
-}
-
-/// Writes the config dword containing `reg`.
-pub fn pci_write_dword(location: &PciLocation, reg: u32, value: u32) -> Result<(), PciError> {
-    let address = pci_address(location, reg)?;
-    let _guard = PCI_LOCK.lock();
-    // SAFETY: see `pci_read_dword`.
-    unsafe {
-        port::outl(PCI_CONFIG_ADDRESS, address);
-        port::outl(PCI_CONFIG_DATA, value);
     }
     Ok(())
 }

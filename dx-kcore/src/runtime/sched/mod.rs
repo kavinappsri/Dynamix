@@ -20,7 +20,7 @@ use crate::runtime::interrupts::CpuId;
 use crate::runtime::ipi;
 use crate::runtime::timer::{self, TimerError};
 use percpu::{this_cpu, CPUS};
-use task::state;
+use task::TaskState;
 
 /// Time before a contended task is preempted.
 pub const TIME_SLICE: Duration = Duration::from_millis(10);
@@ -52,6 +52,8 @@ pub enum StartError {
     /// The timer could not be scheduled.
     Timer(TimerError),
 }
+
+impl core::error::Error for StartError {}
 
 impl fmt::Display for StartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -290,7 +292,7 @@ pub fn exit() -> ! {
     // Do not preempt before switching away from this dead task. The next task
     // restores its own interrupt state.
     let _ = cpu::irq_save();
-    task.state.store(state::DEAD, Ordering::SeqCst);
+    task.state.store(TaskState::Dead, Ordering::SeqCst);
     task.exited.notify_all();
     // Drop this reference; `finish_switch` releases the last one after switching.
     drop(task);
@@ -398,20 +400,18 @@ pub(crate) fn wake(task: &Arc<Task>) -> bool {
     let _preempt = PreemptGuard::new();
     let woke = loop {
         match task.state.load(Ordering::Acquire) {
-            state::BLOCKING => {
+            TaskState::Blocking => {
                 if task
                     .state
-                    .compare_exchange(state::BLOCKING, state::RUNNING, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
+                    .transition(TaskState::Blocking, TaskState::Running)
                 {
                     break true;
                 }
             }
-            state::BLOCKED => {
+            TaskState::Blocked => {
                 if task
                     .state
-                    .compare_exchange(state::BLOCKED, state::READY, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
+                    .transition(TaskState::Blocked, TaskState::Ready)
                 {
                     make_ready(task);
                     break true;
@@ -537,15 +537,12 @@ fn schedule_irqs_off() {
 
     let still_runnable = match prev.state.load(Ordering::Acquire) {
         // Remain runnable if a wake-up changed BLOCKING back to RUNNING.
-        state::BLOCKING => prev
-            .state
-            .compare_exchange(state::BLOCKING, state::BLOCKED, Ordering::AcqRel, Ordering::Acquire)
-            .is_err(),
-        state::DEAD => false,
+        TaskState::Blocking => !prev.state.transition(TaskState::Blocking, TaskState::Blocked),
+        TaskState::Dead => false,
         _ => true,
     };
     if still_runnable && !prev.is_idle {
-        prev.state.store(state::READY, Ordering::Release);
+        prev.state.store(TaskState::Ready, Ordering::Release);
         rq.ready.push_back(Arc::clone(&prev));
         here.nr_ready.fetch_add(1, Ordering::Relaxed);
     }
@@ -564,7 +561,7 @@ fn schedule_irqs_off() {
 
     if Arc::ptr_eq(&next, &prev) {
         // Nothing else to run.
-        prev.state.store(state::RUNNING, Ordering::Release);
+        prev.state.store(TaskState::Running, Ordering::Release);
         rq.running = Some(prev);
         return;
     }
@@ -574,7 +571,7 @@ fn schedule_irqs_off() {
         core::hint::spin_loop();
     }
     next.on_cpu.store(true, Ordering::Relaxed);
-    next.state.store(state::RUNNING, Ordering::Release);
+    next.state.store(TaskState::Running, Ordering::Release);
     next.last_cpu.store(here.hdr.id() as u32, Ordering::Relaxed);
 
     let now = timer::now_ns();

@@ -599,6 +599,34 @@ impl<'a> WalkedNode<'_, 'a> {
         true
     }
 
+    /// For a bus node: calls `f(child_address, cpu_address, length)` for each
+    /// entry of its `ranges`, with the child address as its raw cells.
+    ///
+    /// Returns `false` if an entry cannot be translated.
+    pub fn for_each_range(&self, mut f: impl FnMut(&'a [u8], u64, u64)) -> bool {
+        let Some(parent) = self.depth.checked_sub(1).map(|parent| &self.frames[parent]) else {
+            return false;
+        };
+        let own = &self.frames[self.depth];
+        let Some(ranges) = own.ranges else { return false };
+        let (child, above, size) = (own.addr_cells as usize, parent.addr_cells as usize, own.size_cells as usize);
+        if above == 0 || above > 2 || size > 2 {
+            return false;
+        }
+        let words = child + above + size;
+        let mut entry = 0;
+        while words > 0 && (entry + 1) * words * 4 <= ranges.len() {
+            let at = entry * words;
+            let address = cells_at(ranges, at + child, above);
+            let length = cells_at(ranges, at + child + above, size);
+            let (Some(address), Some(length)) = (address, length) else { return false };
+            let Some(address) = self.translate(address, length) else { return false };
+            f(&ranges[at * 4..(at + child) * 4], address, length);
+            entry += 1;
+        }
+        true
+    }
+
     /// Translates a bus address to a CPU address through `ranges`.
     fn translate(&self, mut address: u64, size: u64) -> Option<u64> {
         for level in (1..self.depth).rev() {

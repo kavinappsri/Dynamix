@@ -28,6 +28,12 @@ mkdir -p esp/EFI/BOOT
 cp "$target_dir/x86_64-unknown-uefi/$profile/dynamix_loader.efi" esp/EFI/BOOT/BOOTX64.EFI
 cp "$kernel" esp/EFI/BOOT/dynamix_kernel.elf
 
+# DYNAMIX_DISK=<image> attaches it as a virtio block device.
+DISK_ARGS=()
+if [[ -n "$DYNAMIX_DISK" ]]; then
+  DISK_ARGS=(-drive "file=$DYNAMIX_DISK,format=raw,if=none,id=disk0" -device virtio-blk-pci,drive=disk0)
+fi
+
 qemu-system-x86_64 \
   -machine q35,smm=off \
   -cpu qemu64 \
@@ -36,6 +42,7 @@ qemu-system-x86_64 \
   -drive if=pflash,format=raw,readonly=on,file=ovmf/OVMF_CODE.fd \
   -drive if=pflash,format=raw,file=ovmf/OVMF_VARS.fd \
   -drive format=raw,file=fat:rw:esp \
+  "${DISK_ARGS[@]}" \
   -monitor none\
   -serial stdio \
   -net none \

@@ -46,6 +46,9 @@ pub(super) fn enumerate() -> Result<(), HardwareError> {
         register_table("APIC", windows);
     }
     register_table("FACP", Vec::new());
+    if acpi.ecam_regions().is_ok() {
+        register_table("MCFG", Vec::new());
+    }
     Ok(())
 }
 

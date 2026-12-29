@@ -16,6 +16,11 @@ impl Mmio {
         Self { base }
     }
 
+    /// The block that starts `offset` bytes into this one.
+    pub const fn offset(self, offset: usize) -> Self {
+        Self { base: self.base + offset }
+    }
+
     /// Reads an 8-bit device register at `offset`.
     #[inline(always)]
     pub fn read8(self, offset: usize) -> u8 {

@@ -4,7 +4,7 @@ use alloc::boxed::Box;
 use core::sync::atomic::{AtomicPtr, AtomicU16, AtomicU32, Ordering};
 use core::ptr;
 
-pub use dx_base::util::irq::{Claim, CpuId, IpiTarget, Irq, IrqConfig, IrqError, IrqSpec, Polarity, Trigger};
+pub use dx_base::util::irq::{Claim, CpuId, IpiTarget, Irq, IrqError, IrqSpec, Polarity, Trigger};
 use crate::runtime::sched;
 use dx_arch::sync::{IrqSpinLock, StaticCell};
 
@@ -38,8 +38,13 @@ pub trait InterruptController: Sync {
         Err(IrqError::Unsupported)
     }
 
+    /// Reserves a message-signalled interrupt.
+    fn allocate_message(&self) -> Result<MessageIrq, IrqError> {
+        Err(IrqError::Unsupported)
+    }
+
     /// Returns the wiring of ISA line `line` after firmware overrides.
-    fn isa_irq(&self, _line: u8) -> Option<IrqConfig> {
+    fn isa_irq(&self, _line: u8) -> Option<IrqSpec> {
         None
     }
 
@@ -236,6 +241,23 @@ pub fn unregister(handle: IrqHandle) -> Result<(), IrqError> {
     Ok(())
 }
 
+/// An interrupt raised by a device writing `data` to `address` (PCI MSI).
+#[derive(Clone, Copy, Debug)]
+pub struct MessageIrq {
+    pub irq: Irq,
+    /// How to request `irq`.
+    pub trigger: Trigger,
+    pub polarity: Polarity,
+    pub address: u64,
+    pub data: u32,
+}
+
+/// Reserves a message-signalled interrupt. `Unsupported` if the controller
+/// cannot receive them.
+pub fn allocate_message() -> Result<MessageIrq, IrqError> {
+    controller()?.allocate_message()
+}
+
 /// Requests an interrupt by number and configuration.
 pub fn request_irq(
     irq: Irq,
@@ -297,7 +319,7 @@ pub fn raise_on(irq: Irq, target: IpiTarget) -> Result<(), IrqError> {
 
 /// Returns the wiring for legacy ISA line `line` (0..16), including firmware
 /// overrides, or `None` if ISA interrupts are unavailable.
-pub fn isa_irq(line: u8) -> Option<IrqConfig> {
+pub fn isa_irq(line: u8) -> Option<IrqSpec> {
     active_controller()?.isa_irq(line)
 }
 

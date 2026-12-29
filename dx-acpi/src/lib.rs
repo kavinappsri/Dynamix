@@ -8,6 +8,7 @@ extern crate alloc;
 mod error;
 mod io;
 mod madt;
+mod mcfg;
 mod namespace;
 mod raw;
 mod resource;
@@ -23,6 +24,7 @@ pub mod osl;
 
 pub use error::AcpiError;
 pub use madt::{Madt, MadtEntries, MadtEntry};
+pub use mcfg::EcamRegion;
 pub use namespace::{Device, DeviceInfo, Namespace};
 pub use resource::{AddressSpace, Resource};
 pub use sleep::SleepState;

@@ -38,9 +38,12 @@ pub fn is_available() -> bool {
     CONTROLLER.get().is_some()
 }
 
-/// Requests power-off; returns if unavailable or the request fails.
-pub fn system_off() {
-    if let Some(power) = CONTROLLER.get() {
-        let _ = power.power_off();
+/// Requests power-off. Success never returns, so the return value says why the
+/// system is still running.
+#[must_use]
+pub fn system_off() -> PowerError {
+    match CONTROLLER.get() {
+        Some(power) => power.power_off().err().unwrap_or(PowerError::Failed),
+        None => PowerError::Unsupported,
     }
 }

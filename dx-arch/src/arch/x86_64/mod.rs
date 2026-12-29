@@ -4,6 +4,7 @@ pub mod cpu;
 pub mod exceptions;
 pub mod fault;
 pub mod mmu;
+pub mod msr;
 mod paging;
 pub mod port;
 pub mod timer;

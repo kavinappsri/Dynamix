@@ -1,47 +1,26 @@
-//! Virtio over memory-mapped transports.
-
+//! Virtio devices: what they share, whichever bus they are on. [`mmio`] and
+//! [`pci`] are the two transports.
 
 #![allow(dead_code)] // Shared code is unused on platforms without virtio.
 
 #[cfg(feature = "driver-virtio-input")]
 mod input;
+#[cfg(feature = "driver-virtio-blk")]
+mod blk;
+mod mmio;
+#[cfg(feature = "driver-pci")]
+mod pci;
 
-use dx_arch::arch::mmu;
-use dx_base::mem::addr::{PhysAddr, VirtAddr};
+use alloc::boxed::Box;
 use core::sync::atomic::{AtomicU16, Ordering, fence};
 
-use crate::driver;
-use crate::device::driver::{Match, ProbeError};
-use crate::device::{Device, Resource};
+use crate::device::Device;
+use crate::device::driver::ProbeError;
+use dx_arch::arch::{cpu, mmu};
+use dx_base::mem::addr::{PhysAddr, VirtAddr};
 use dx_base::util::mmio::Mmio;
 use dx_kcore::mem::pmm;
-use crate::device::provider;
-
-const MAGIC: usize = 0x000;
-const VERSION: usize = 0x004;
-const DEVICE_ID: usize = 0x008;
-const DEVICE_FEATURES: usize = 0x010;
-const DEVICE_FEATURES_SEL: usize = 0x014;
-const DRIVER_FEATURES: usize = 0x020;
-const DRIVER_FEATURES_SEL: usize = 0x024;
-const GUEST_PAGE_SIZE: usize = 0x028;
-const QUEUE_SEL: usize = 0x030;
-const QUEUE_NUM_MAX: usize = 0x034;
-const QUEUE_NUM: usize = 0x038;
-const QUEUE_ALIGN: usize = 0x03C;
-const QUEUE_PFN: usize = 0x040;
-const QUEUE_READY: usize = 0x044;
-const QUEUE_NOTIFY: usize = 0x050;
-const INTERRUPT_STATUS: usize = 0x060;
-const INTERRUPT_ACK: usize = 0x064;
-const STATUS: usize = 0x070;
-const QUEUE_DESC_LOW: usize = 0x080;
-const QUEUE_DRIVER_LOW: usize = 0x090;
-const QUEUE_DEVICE_LOW: usize = 0x0A0;
-/// Start of the device-specific configuration space.
-pub(crate) const CONFIG: usize = 0x100;
-
-const MAGIC_VALUE: u32 = 0x7472_6976; // "virt"
+use dx_kcore::runtime::interrupts::IrqStatus;
 
 const STATUS_ACKNOWLEDGE: u32 = 1;
 const STATUS_DRIVER: u32 = 2;
@@ -55,25 +34,45 @@ const VERSION_1_BIT: u32 = 1;
 
 const DESCRIPTOR_DEVICE_WRITES: u16 = 2;
 
-/// Device kind 18.
+/// The descriptor continues at its `next` field.
+const DESCRIPTOR_NEXT: u16 = 1;
+
+/// Device kinds.
+const DEVICE_BLOCK: u32 = 2;
 const DEVICE_INPUT: u32 = 18;
 
-/// A virtio device's register window.
-#[derive(Clone, Copy)]
-pub struct Transport {
-    regs: Mmio,
-    modern: bool,
-}
+pub(crate) type Handler = Box<dyn Fn() -> IrqStatus + Send + Sync>;
 
-impl Transport {
-    pub(crate) fn regs(&self) -> Mmio {
-        self.regs
-    }
+/// How a driver reaches a virtio device.
+pub(crate) trait Transport: Send + Sync {
+    /// Whether the device follows virtio 1.0 and later.
+    fn is_modern(&self) -> bool;
+    fn status(&self) -> u32;
+    fn set_status(&self, status: u32);
+    fn device_features(&self, word: u32) -> u32;
+    fn set_driver_features(&self, word: u32, features: u32);
+    /// Setup only a pre-1.0 device needs.
+    fn prepare_legacy(&self) {}
 
-    pub(crate) fn reset(&self) {
-        self.regs.write32(STATUS, 0);
+    /// The most entries queue `index` can have; 0 if there is no such queue.
+    fn queue_max(&self, index: u16) -> u32;
+    /// Hands the device a queue's descriptor table, available and used rings.
+    fn setup_queue(&self, index: u16, rings: [u64; 3]) -> Result<(), ProbeError>;
+    /// Turns on the queues set up so far, after the interrupt is hooked.
+    fn enable_queues(&self) {}
+    fn notify(&self, queue: u16);
+
+    /// Reads and acknowledges the interrupt status; zero means it was not this device.
+    fn ack_interrupt(&self) -> u32;
+    /// The device-specific configuration space.
+    fn config(&self) -> Mmio;
+    /// Hooks the device's interrupt. `false` leaves the driver to poll.
+    fn request_irq(&self, child: &'static Device, handler: Handler) -> bool;
+
+    fn reset(&self) {
+        self.set_status(0);
         for _ in 0..10_000 {
-            if self.regs.read32(STATUS) == 0 {
+            if self.status() == 0 {
                 break;
             }
             core::hint::spin_loop();
@@ -82,52 +81,59 @@ impl Transport {
 
     /// Resets the device and negotiates no optional features (a modern device
     /// is only asked for `VERSION_1`). Queues can be set up afterwards.
-    pub(crate) fn begin(&self) -> Result<(), ProbeError> {
+    fn begin(&self) -> Result<(), ProbeError> {
+        self.begin_with(0).map(|_| ())
+    }
+
+    /// Like [`begin`](Self::begin), also accepting whichever of the `wanted`
+    /// features (of the first 32) the device offers, and returns those.
+    fn begin_with(&self, wanted: u32) -> Result<u32, ProbeError> {
         self.reset();
-        self.regs.write32(STATUS, STATUS_ACKNOWLEDGE);
-        self.regs.write32(STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
+        self.set_status(STATUS_ACKNOWLEDGE);
+        self.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER);
+        let features = self.device_features(0) & wanted;
 
-        if self.modern {
-            self.regs.write32(DEVICE_FEATURES_SEL, VERSION_1_WORD);
-            if self.regs.read32(DEVICE_FEATURES) & VERSION_1_BIT == 0 {
-                self.fail();
-                return Err(ProbeError::InitFailed);
-            }
-            self.regs.write32(DRIVER_FEATURES_SEL, 0);
-            self.regs.write32(DRIVER_FEATURES, 0);
-            self.regs.write32(DRIVER_FEATURES_SEL, VERSION_1_WORD);
-            self.regs.write32(DRIVER_FEATURES, VERSION_1_BIT);
-
-            let status = STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK;
-            self.regs.write32(STATUS, status);
-            if self.regs.read32(STATUS) & STATUS_FEATURES_OK == 0 {
-                self.fail();
-                return Err(ProbeError::InitFailed);
-            }
-        } else {
-            self.regs.write32(DRIVER_FEATURES, 0);
-            self.regs.write32(GUEST_PAGE_SIZE, pmm::FRAME_SIZE as u32);
+        if !self.is_modern() {
+            self.set_driver_features(0, features);
+            self.prepare_legacy();
+            return Ok(features);
         }
-        Ok(())
+        if self.device_features(VERSION_1_WORD) & VERSION_1_BIT == 0 {
+            self.fail();
+            return Err(ProbeError::InitFailed);
+        }
+        self.set_driver_features(0, features);
+        self.set_driver_features(VERSION_1_WORD, VERSION_1_BIT);
+        self.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK);
+        if self.status() & STATUS_FEATURES_OK == 0 {
+            self.fail();
+            return Err(ProbeError::InitFailed);
+        }
+        Ok(features)
     }
 
     /// Tells the device the driver is ready; call once the queues are set up.
-    pub(crate) fn finish(&self) {
-        let features_ok = if self.modern { STATUS_FEATURES_OK } else { 0 };
-        self.regs.write32(STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER | features_ok | STATUS_DRIVER_OK);
+    fn finish(&self) {
+        self.enable_queues();
+        let features_ok = if self.is_modern() { STATUS_FEATURES_OK } else { 0 };
+        self.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | features_ok | STATUS_DRIVER_OK);
     }
 
-    pub(crate) fn fail(&self) {
-        self.regs.write32(STATUS, STATUS_FAILED);
+    fn fail(&self) {
+        self.set_status(STATUS_FAILED);
     }
+}
 
-    /// Reads and acknowledges the interrupt status; zero means it was not this device.
-    pub(crate) fn ack_interrupt(&self) -> u32 {
-        let status = self.regs.read32(INTERRUPT_STATUS);
-        if status != 0 {
-            self.regs.write32(INTERRUPT_ACK, status);
-        }
-        status
+/// What a transport's device provides to the child that drives it.
+#[derive(Clone, Copy)]
+pub(crate) struct Port(pub(crate) &'static dyn Transport);
+
+/// The name and id of the child for a virtio device of `kind`, if one is known.
+fn child_of(kind: u32) -> Option<(&'static str, &'static str)> {
+    match kind {
+        DEVICE_BLOCK => Some(("virtio-blk", "virtio,blk")),
+        DEVICE_INPUT => Some(("virtio-input", "virtio,input")),
+        _ => None,
     }
 }
 
@@ -158,11 +164,8 @@ impl Queue {
     const USED: usize = pmm::FRAME_SIZE;
 
     /// Allocates queue `index` and hands it to the device.
-    pub(crate) fn new(transport: &Transport, index: u16) -> Result<Queue, ProbeError> {
-        let regs = transport.regs;
-        regs.write32(QUEUE_SEL, u32::from(index));
-        let max = regs.read32(QUEUE_NUM_MAX);
-        if max < u32::from(QUEUE_SIZE) {
+    pub(crate) fn new(transport: &dyn Transport, index: u16) -> Result<Queue, ProbeError> {
+        if transport.queue_max(index) < u32::from(QUEUE_SIZE) {
             return Err(ProbeError::InitFailed);
         }
 
@@ -174,22 +177,8 @@ impl Queue {
         unsafe { core::ptr::write_bytes(base as *mut u8, 0, 2 * pmm::FRAME_SIZE) };
         let queue = Queue { index, base, phys, last_used: AtomicU16::new(0), avail_idx: AtomicU16::new(0) };
 
-        regs.write32(QUEUE_NUM, u32::from(QUEUE_SIZE));
-        let device = phys.as_usize();
-        if transport.modern {
-            for (offset, address) in [
-                (QUEUE_DESC_LOW, device),
-                (QUEUE_DRIVER_LOW, device + Self::AVAIL),
-                (QUEUE_DEVICE_LOW, device + Self::USED),
-            ] {
-                regs.write32(offset, address as u32);
-                regs.write32(offset + 4, ((address as u64) >> 32) as u32);
-            }
-            regs.write32(QUEUE_READY, 1);
-        } else {
-            regs.write32(QUEUE_ALIGN, pmm::FRAME_SIZE as u32);
-            regs.write32(QUEUE_PFN, (device >> 12) as u32);
-        }
+        let device = phys.as_usize() as u64;
+        transport.setup_queue(index, [device, device + Self::AVAIL as u64, device + Self::USED as u64])?;
         Ok(queue)
     }
 
@@ -202,14 +191,20 @@ impl Queue {
 
     /// Sets descriptor `id` to a device-writable buffer.
     pub(crate) fn set_device_buffer(&self, id: u16, buffer: PhysAddr, len: u32) {
-        let at = (self.base + usize::from(id) * 16) as *mut u8;
-        // SAFETY: `id < QUEUE_SIZE` by the callers' construction, so the
-        // descriptor lies inside the table.
+        self.set_descriptor(id, buffer, len, DESCRIPTOR_DEVICE_WRITES, None);
+    }
+
+    /// Sets descriptor `id`, chained to `next` if there is one.
+    pub(crate) fn set_descriptor(&self, id: u16, buffer: PhysAddr, len: u32, flags: u16, next: Option<u16>) {
+        debug_assert!(id < QUEUE_SIZE);
+        let at = (self.base + usize::from(id % QUEUE_SIZE) * 16) as *mut u8;
+        let chain = if next.is_some() { DESCRIPTOR_NEXT } else { 0 };
+        // SAFETY: the descriptor lies inside the table.
         unsafe {
             at.cast::<u64>().write_volatile(buffer.as_usize() as u64);
             at.add(8).cast::<u32>().write_volatile(len);
-            at.add(12).cast::<u16>().write_volatile(DESCRIPTOR_DEVICE_WRITES);
-            at.add(14).cast::<u16>().write_volatile(0);
+            at.add(12).cast::<u16>().write_volatile(flags | chain);
+            at.add(14).cast::<u16>().write_volatile(next.unwrap_or(0));
         }
     }
 
@@ -228,9 +223,10 @@ impl Queue {
     }
 
     /// Tells the device there is something new in the available ring.
-    pub(crate) fn notify(&self, transport: &Transport) {
-        fence(Ordering::SeqCst);
-        transport.regs.write32(QUEUE_NOTIFY, u32::from(self.index));
+    pub(crate) fn notify(&self, transport: &dyn Transport) {
+        // The device must see the ring before it hears about it.
+        cpu::write_barrier();
+        transport.notify(self.index);
     }
 
     /// Returns the next completed descriptor and number of bytes written.
@@ -251,34 +247,4 @@ impl Queue {
         // A device naming a descriptor we never made is ignored.
         u16::try_from(id).ok().filter(|id| *id < QUEUE_SIZE).map(|id| (id, len))
     }
-}
-
-fn probe(dev: &'static Device) -> Result<(), ProbeError> {
-    let regs = dev.mem(0)?.mmio();
-    if regs.read32(MAGIC) != MAGIC_VALUE {
-        return Err(ProbeError::NotPresent);
-    }
-    let modern = match regs.read32(VERSION) {
-        1 => false,
-        2 => true,
-        _ => return Err(ProbeError::Firmware),
-    };
-
-    // Empty QEMU `virt` slots are not probe failures.
-    let child = match regs.read32(DEVICE_ID) {
-        DEVICE_INPUT => ("virtio-input", "virtio,input"),
-        _ => return Ok(()),
-    };
-
-    // Defer until the interrupt controller is ready.
-    let irq = dev.irq(0)?;
-    provider::register(dev, Transport { regs, modern });
-    dev.spawn(child.0, &[child.1], &[Resource::Irq(irq)]);
-    Ok(())
-}
-
-driver! {
-    name: "virtio-mmio",
-    matches: [Match::Fdt("virtio,mmio")],
-    probe: probe,
 }

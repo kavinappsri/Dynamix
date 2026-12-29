@@ -10,6 +10,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use super::wait::WaitQueue;
 use dx_arch::arch;
+use dx_base::util::error::impl_error;
 
 /// Task identifier. IDs are never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -30,7 +31,7 @@ impl fmt::Display for TaskId {
     }
 }
 
-/// A task's current state, stored in [`Task::state`].
+/// A task's current state.
 ///
 /// ```text
 ///            spawn / wake                 picked
@@ -44,17 +45,47 @@ impl fmt::Display for TaskId {
 ///    (RUNNING)            RUNNING ──▶ DEAD (exit)
 /// ```
 ///
-pub(super) mod state {
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TaskState {
     /// Running on a CPU, not waiting.
-    pub const RUNNING: u8 = 0;
+    Running,
     /// In a run queue, waiting for a CPU.
-    pub const READY: u8 = 1;
+    Ready,
     /// Will sleep at its next `schedule()` unless woken.
-    pub const BLOCKING: u8 = 2;
+    Blocking,
     /// Off every CPU and run queue, waiting for `wake`.
-    pub const BLOCKED: u8 = 3;
+    Blocked,
     /// Finished; its stack is freed after the CPU leaves it and the last handle drops.
-    pub const DEAD: u8 = 4;
+    Dead,
+}
+
+/// A [`TaskState`] that other CPUs may read and change.
+pub(super) struct AtomicTaskState(AtomicU8);
+
+impl AtomicTaskState {
+    fn new(state: TaskState) -> Self {
+        Self(AtomicU8::new(state as u8))
+    }
+
+    pub(super) fn load(&self, order: Ordering) -> TaskState {
+        match self.0.load(order) {
+            0 => TaskState::Running,
+            1 => TaskState::Ready,
+            2 => TaskState::Blocking,
+            3 => TaskState::Blocked,
+            _ => TaskState::Dead,
+        }
+    }
+
+    pub(super) fn store(&self, state: TaskState, order: Ordering) {
+        self.0.store(state as u8, order);
+    }
+
+    /// Moves from `from` to `to`; returns `false` if the state was not `from`.
+    pub(super) fn transition(&self, from: TaskState, to: TaskState) -> bool {
+        self.0.compare_exchange(from as u8, to as u8, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
 }
 
 /// Why a task could not be created.
@@ -66,20 +97,16 @@ pub enum SpawnError {
     OutOfMemory,
 }
 
-impl fmt::Display for SpawnError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SpawnError::NotInitialized => f.write_str("the scheduler is not initialized"),
-            SpawnError::OutOfMemory => f.write_str("out of memory for the task's stack"),
-        }
-    }
-}
+impl_error!(SpawnError {
+    Self::NotInitialized => "the scheduler is not initialized",
+    Self::OutOfMemory => "out of memory for the task's stack",
+});
 
 /// A schedulable kernel thread.
 pub struct Task {
     id: TaskId,
     name: String,
-    pub(super) state: AtomicU8,
+    pub(super) state: AtomicTaskState,
     /// Set while running or switching CPUs; prevents a `READY` task from starting elsewhere.
     pub(super) on_cpu: AtomicBool,
     pub(super) is_idle: bool,
@@ -119,7 +146,7 @@ impl Task {
         Ok(Arc::new(Task {
             id,
             name: String::from(name),
-            state: AtomicU8::new(state::READY),
+            state: AtomicTaskState::new(TaskState::Ready),
             on_cpu: AtomicBool::new(false),
             is_idle,
             saved_sp: UnsafeCell::new(sp),
@@ -146,7 +173,7 @@ impl Task {
         Arc::new(Task {
             id,
             name: String::from(name),
-            state: AtomicU8::new(state::RUNNING),
+            state: AtomicTaskState::new(TaskState::Running),
             on_cpu: AtomicBool::new(true),
             is_idle,
             saved_sp: UnsafeCell::new(0),
@@ -169,17 +196,17 @@ impl Task {
 
     /// Whether the task has finished.
     pub fn is_dead(&self) -> bool {
-        self.state.load(Ordering::Acquire) == state::DEAD
+        self.state.load(Ordering::Acquire) == TaskState::Dead
     }
 
     /// Task state for diagnostics.
     pub fn state_name(&self) -> &'static str {
         match self.state.load(Ordering::Acquire) {
-            state::RUNNING => "running",
-            state::READY => "ready",
-            state::BLOCKING => "blocking",
-            state::BLOCKED => "blocked",
-            _ => "dead",
+            TaskState::Running => "running",
+            TaskState::Ready => "ready",
+            TaskState::Blocking => "blocking",
+            TaskState::Blocked => "blocked",
+            TaskState::Dead => "dead",
         }
     }
 
@@ -199,12 +226,12 @@ impl Task {
 
     /// Marks the task as about to sleep.
     pub(super) fn set_blocking(&self) {
-        self.state.store(state::BLOCKING, Ordering::SeqCst);
+        self.state.store(TaskState::Blocking, Ordering::SeqCst);
     }
 
     /// Marks the task as running.
     pub(super) fn set_running(&self) {
-        self.state.store(state::RUNNING, Ordering::SeqCst);
+        self.state.store(TaskState::Running, Ordering::SeqCst);
     }
 }
 

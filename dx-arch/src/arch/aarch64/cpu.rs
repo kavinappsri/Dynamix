@@ -92,3 +92,11 @@ pub fn percpu_base() -> usize {
     unsafe { asm!("mrs {}, tpidr_el1", out(reg) base, options(nostack, preserves_flags)) };
     base
 }
+
+/// Makes earlier stores visible to other cores and devices before any later
+/// store, such as the device write that interrupts them.
+#[inline]
+pub fn write_barrier() {
+    // SAFETY: a barrier.
+    unsafe { core::arch::asm!("dsb ishst", options(nostack, preserves_flags)) };
+}

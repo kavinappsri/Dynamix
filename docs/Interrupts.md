@@ -35,8 +35,9 @@ You can get those numbers like so:
   `number + 16` for type 1.
 - x86_64 legacy (ISA) devices: use `interrupts::isa_irq(line)`. Firmware is allowed to rewire these (the PIT's
   IRQ0 usually ends up on GSI 2), so never assume line N is GSI N. It returns the `Irq` *and* how it's signaled
-- x86_64 PCI devices: from the PCI config space / ACPI. And I am so sorry, but we don't have PCI yet. So umm ...
-  you're in the dark for now 😅
+- PCI devices (any arch): you don't need the number. Call `dev.pci_request_irq(handler)` on the device; it uses
+  MSI-X where the controller can take messages (x86_64), and the INTx line otherwise (ARM). x86_64 has no INTx
+  support yet, so a device without MSI-X there has to be polled.
 
 ## The handler
 
@@ -186,8 +187,8 @@ Don't use software interrupts 13 to 15 for your own things.
 
 ## Something went wrong :(
 
-- `IrqError::NoController`: no controller driver bound. On ARM, there's no GIC driver for that device tree (this currently
-  only supports GICv2). On x86_64, there's no MADT, or no I/O APIC in it.
+- `IrqError::NoController`: no controller driver bound. On ARM, there's no GIC driver for that device tree (GICv2 and GICv3/v4
+  are supported). On x86_64, there's no MADT, or no I/O APIC in it.
 - `interrupts::unhandled_count()`: how many interrupts fired on a line with no handler.
 - `interrupts::spurious_count()`: how many times the controller said "nothing is pending" when the CPU got an
   interrupt.
@@ -207,8 +208,8 @@ APIC on x86_64, register themselves from their own init code instead, and the dr
 These are just notes for myself, you don't need to look at them
 
 - Every interrupt is sent to the boot core. `set_affinity` works on the GIC, not on x86_64.
-- No MSI / MSI-X, after PCIe.
-- GICv3 isn't supported, only GICv2.
+- MSI-X works on x86_64 only (ARM needs the GIC ITS). No plain MSI, and no INTx on x86_64 (needs `_PRT`).
+- GICv3: no LPIs or ITS yet, and no extended SPI/PPI ranges.
 
 That's about it. You're gonna have to look at the code for the rest, here are some links to help
 
@@ -221,6 +222,8 @@ That's about it. You're gonna have to look at the code for the rest, here are so
 [CPU interrupt control](/dx-arch/src/arch/x86_64/cpu.rs)
 
 [GICv2 driver](/dx-platform/src/drivers/arm/gic_v2.rs)
+
+[GICv3 driver](/dx-platform/src/drivers/arm/gic_v3.rs)
 
 [x86_64 APIC](/dx-platform/src/drivers/x86/apic.rs)
 

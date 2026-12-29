@@ -91,3 +91,11 @@ pub fn percpu_base() -> usize {
     unsafe { asm!("mrc p15, 0, {}, c13, c0, 4", out(reg) base, options(nostack, preserves_flags)) };
     base
 }
+
+/// Makes earlier stores visible to other cores and devices before any later
+/// store, such as the device write that interrupts them.
+#[inline]
+pub fn write_barrier() {
+    // SAFETY: a barrier.
+    unsafe { core::arch::asm!("dsb ishst", options(nostack, preserves_flags)) };
+}

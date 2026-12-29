@@ -224,8 +224,8 @@ impl SmallHeap {
     /// Returns all completely free frames to the PMM and reports how many.
     fn trim(&mut self) -> usize {
         let mut released = 0;
-        for index in 0..CLASS_COUNT {
-            let per_frame = FRAME_SIZE / CLASS_SIZES[index];
+        for (index, &size) in CLASS_SIZES.iter().enumerate() {
+            let per_frame = FRAME_SIZE / size;
             // The sorted list puts each frame's free blocks next to one another.
             // SAFETY: every node on the list is live.
             let mut cursor = unsafe { sort_by_address(self.free[index].take()) };

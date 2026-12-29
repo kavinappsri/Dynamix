@@ -1,10 +1,10 @@
-//! virtio-input: QEMU's `-device virtio-keyboard-device`.
+//! virtio-input: QEMU's `-device virtio-keyboard-device` (or `-pci`).
 
 use dx_base::mem::addr::{PhysAddr, VirtAddr};
 use alloc::boxed::Box;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use super::{CONFIG, QUEUE_SIZE, Queue, Transport};
+use super::{Port, QUEUE_SIZE, Queue, Transport};
 use crate::driver;
 use crate::device::driver::{Match, ProbeError};
 use crate::device::class::keyboard::{self, KeyCode, KeyEvent, Keyboard};
@@ -19,15 +19,15 @@ const EVENT_QUEUE_SIZE: usize = 64;
 const EV_KEY: u16 = 1;
 
 /// Config space: ask which codes of an event type the device can send.
-const CONFIG_SELECT: usize = CONFIG;
-const CONFIG_SUBSELECT: usize = CONFIG + 1;
-const CONFIG_SIZE: usize = CONFIG + 2;
-const CONFIG_BITMAP: usize = CONFIG + 8;
+const CONFIG_SELECT: usize = 0;
+const CONFIG_SUBSELECT: usize = 1;
+const CONFIG_SIZE: usize = 2;
+const CONFIG_BITMAP: usize = 8;
 const CONFIG_EV_BITS: u8 = 0x11;
 const KEY_A: usize = 30;
 
 struct VirtioKeyboard {
-    transport: Transport,
+    transport: &'static dyn Transport,
     queue: Queue,
     /// Address of the buffers the device writes its events into.
     buffers: VirtAddr,
@@ -67,7 +67,7 @@ impl VirtioKeyboard {
             recycled = true;
         }
         if recycled {
-            self.queue.notify(&self.transport);
+            self.queue.notify(self.transport);
         }
     }
 }
@@ -98,8 +98,8 @@ fn on_irq(keyboard: &VirtioKeyboard) -> IrqStatus {
 }
 
 /// Checks whether the device supports letter keys.
-fn is_keyboard(transport: &Transport) -> bool {
-    let regs = transport.regs();
+fn is_keyboard(transport: &dyn Transport) -> bool {
+    let regs = transport.config();
     regs.write8(CONFIG_SELECT, CONFIG_EV_BITS);
     regs.write8(CONFIG_SUBSELECT, EV_KEY as u8);
     let size = usize::from(regs.read8(CONFIG_SIZE));
@@ -111,14 +111,14 @@ fn probe(dev: &'static Device) -> Result<(), ProbeError> {
     if !interrupts::is_ready() {
         return Err(ProbeError::Defer);
     }
-    let transport: Transport = *provider::get::<Transport>(dev.parent().ok_or(ProbeError::Firmware)?)?;
+    let transport = provider::get::<Port>(dev.parent().ok_or(ProbeError::Firmware)?)?.0;
 
     transport.begin()?;
-    if !is_keyboard(&transport) {
+    if !is_keyboard(transport) {
         transport.reset();
         return Err(ProbeError::NotPresent);
     }
-    let queue = Queue::new(&transport, 0).inspect_err(|_| transport.fail())?;
+    let queue = Queue::new(transport, 0).inspect_err(|_| transport.fail())?;
 
     let (buffers, device_buffers) = queue.scratch();
     for id in 0..QUEUE_SIZE {
@@ -137,12 +137,12 @@ fn probe(dev: &'static Device) -> Result<(), ProbeError> {
         }));
 
     // Fall back to polling if no usable interrupt is available.
-    if dev.request_irq(0, move |_irq| on_irq(keyboard)).is_ok() {
+    if transport.request_irq(dev, Box::new(move || on_irq(keyboard))) {
         keyboard.irq_driven.store(true, Ordering::Release);
     }
 
     transport.finish();
-    keyboard.queue.notify(&transport);
+    keyboard.queue.notify(transport);
 
     keyboard::register_static(dev, keyboard);
     Ok(())

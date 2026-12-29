@@ -24,8 +24,9 @@ impl<T: ?Sized + 'static> Class<T> {
         Self { list: AppendList::new(), preferred: AtomicPtr::new(ptr::null_mut()) }
     }
 
-    pub fn register(&self, device: &'static Device, handle: &'static T) {
-        self.list.push(Entry { device, handle });
+    /// Adds an instance and returns its entry.
+    pub fn register(&self, device: &'static Device, handle: &'static T) -> &'static Entry<T> {
+        self.list.push(Entry { device, handle })
     }
 
     pub fn iter(&self) -> Iter<Entry<T>> {

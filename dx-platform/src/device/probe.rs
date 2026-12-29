@@ -30,6 +30,7 @@ fn score(device: &Device, driver: &DriverInfo) -> Option<usize> {
                 (Match::Acpi(id), Origin::Acpi(_)) => *id,
                 (Match::AcpiTable(id), Origin::AcpiTable) => *id,
                 (Match::Spawned(id), Origin::Spawned { .. }) => *id,
+                (Match::Pci(id), Origin::Pci { .. }) => *id,
                 _ => return None,
             };
             device.ids().iter().position(|have| have == id)

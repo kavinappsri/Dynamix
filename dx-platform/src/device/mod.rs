@@ -17,6 +17,7 @@ mod hardware;
 pub mod driver;
 pub mod provider;
 pub mod registry;
+pub mod pci;
 
 mod acpi;
 mod console;
@@ -124,6 +125,8 @@ pub enum Origin {
     AcpiTable,
     /// Announced by another device's driver because firmware did not describe it.
     Spawned { by: &'static Device },
+    /// A function found by enumerating a PCI bus, below the bridge `upstream`.
+    Pci { function: &'static pci::PciFunction, upstream: &'static Device },
 }
 
 /// How far a device is on its way to having a driver.
@@ -200,7 +203,15 @@ impl Device {
         match &self.origin {
             Origin::Fdt(origin) => Some(&origin.node),
             Origin::Acpi(_) | Origin::AcpiTable => None,
-            Origin::Spawned { .. } => None,
+            Origin::Spawned { .. } | Origin::Pci { .. } => None,
+        }
+    }
+
+    /// The PCI function, if the device is one.
+    pub fn pci(&self) -> Option<&'static pci::PciFunction> {
+        match self.origin {
+            Origin::Pci { function, .. } => Some(function),
+            _ => None,
         }
     }
 
@@ -208,7 +219,7 @@ impl Device {
     pub fn acpi(&self) -> Option<&dx_acpi::Device> {
         match &self.origin {
             Origin::Acpi(device) => Some(device),
-            Origin::Fdt(_) | Origin::AcpiTable | Origin::Spawned { .. } => None,
+            Origin::Fdt(_) | Origin::AcpiTable | Origin::Spawned { .. } | Origin::Pci { .. } => None,
         }
     }
 
@@ -233,7 +244,7 @@ impl Device {
             Origin::Fdt(_) => Vec::new(),
             Origin::Acpi(device) => acpi::load_resources(device).map_err(|_| ProbeError::Firmware)?,
             Origin::AcpiTable => Vec::new(),
-            Origin::Spawned { .. } => Vec::new(),
+            Origin::Spawned { .. } | Origin::Pci { .. } => Vec::new(),
         };
         // Another caller may have loaded them meanwhile; the first list wins.
         let loaded = loaded.into_boxed_slice();
@@ -283,10 +294,11 @@ impl Device {
             .ok_or(ProbeError::MissingResource)
     }
 
-    /// Parent device, if this device was spawned by another driver's probe.
+    /// The device this one hangs off: its spawner, or the bridge above it.
     pub fn parent(&self) -> Option<&'static Device> {
         match &self.origin {
             Origin::Spawned { by } => Some(by),
+            Origin::Pci { upstream, .. } => Some(upstream),
             _ => None,
         }
     }

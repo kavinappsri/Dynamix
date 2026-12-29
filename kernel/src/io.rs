@@ -23,6 +23,10 @@ pub trait InputStream: Sync {
 }
 
 /// A serial port as a stream
+///
+/// TODO: nothing owns the output, so text from other cores can interleave with
+/// the shell's. Idea: something like Rust's ownership, where only one task or
+/// core can own the shell's output at a time.
 #[derive(Clone, Copy)]
 pub struct SerialStream<'a>(pub &'a dyn Serial);
 

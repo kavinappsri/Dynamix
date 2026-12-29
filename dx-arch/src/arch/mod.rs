@@ -22,9 +22,9 @@ pub mod smp_types;
 pub use current::{context, cpu, exceptions, fault, smp, timer};
 
 #[cfg(target_arch = "x86_64")]
-pub use current::port;
+pub use current::{msr, port};
 #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
-pub use current::smccc;
+pub use current::{gic, smccc};
 
 #[cfg(not(any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64")))]
 compile_error!("This architecture is currently not supported");

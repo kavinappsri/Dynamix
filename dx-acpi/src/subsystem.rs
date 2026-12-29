@@ -106,6 +106,11 @@ impl Acpi {
         Madt::get()
     }
 
+    /// ECAM windows from the MCFG. `NotFound` if the machine has no such table.
+    pub fn ecam_regions(&self) -> Result<alloc::vec::Vec<super::EcamRegion>, AcpiError> {
+        super::mcfg::regions()
+    }
+
     /// Firmware console serial port from the SPCR.
     /// `NotFound` if the machine has no such table.
     pub fn console_serial(&self) -> Result<super::SerialAddress, AcpiError> {

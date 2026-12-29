@@ -92,10 +92,3 @@ impl_error!(IrqError {
     Self::CpuOffline => "the target CPU is not online",
 });
 
-/// legacy ISA line wiring
-#[derive(Clone, Copy, Debug)]
-pub struct IrqConfig {
-    pub irq: Irq,
-    pub trigger: Trigger,
-    pub polarity: Polarity,
-}

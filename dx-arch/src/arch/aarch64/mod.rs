@@ -3,6 +3,7 @@
 pub mod cpu;
 pub mod exceptions;
 pub mod fault;
+pub mod gic;
 pub mod mmu;
 mod paging;
 pub mod smccc;

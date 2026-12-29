@@ -105,7 +105,7 @@ impl FwCfg {
 
         compiler_fence(Ordering::SeqCst);
         self.registers
-            .write64(DMA, dma_address(&mut access).to_be());
+            .write64(DMA, dma_address(&raw mut access).to_be());
 
         while u32::from_be(unsafe { core::ptr::read_volatile(&access.control) }) & !1 != 0 {
             core::hint::spin_loop();

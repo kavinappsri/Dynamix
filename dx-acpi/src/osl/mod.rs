@@ -17,13 +17,14 @@ use crate::ACPI_LOG;
 use dx_kcore::runtime::klog::{Level, self};
 use dx_base::mem::addr::{PhysAddr, PhysRange, VirtAddr};
 use dx_arch::arch::cpu::{self, IrqState};
-use dx_kcore::runtime::interrupts::{self, Irq, IrqConfig, IrqHandle, IrqStatus, Polarity, Trigger};
+use dx_kcore::runtime::interrupts::{self, Irq, IrqSpec, IrqHandle, IrqStatus, Polarity, Trigger};
 use dx_base::util::mmio::Mmio;
 use dx_arch::arch::mmu;
 use dx_arch::sync::IrqSpinLock;
 use dx_kcore::runtime::sched::{self, WaitQueue};
 use dx_kcore::runtime::{timer, work};
-use super::io::{self, PciError, PciLocation, Width};
+use super::io::{self, Width};
+use dx_kcore::runtime::pci;
 
 /// `ACPI_STATUS`
 pub type AcpiStatus = u32;
@@ -329,15 +330,24 @@ pub extern "C" fn AcpiOsWritePort(address: u64, value: u32, width: u32) -> AcpiS
     }
 }
 
-fn pci_status(error: PciError) -> AcpiStatus {
+fn pci_status(error: pci::Error) -> AcpiStatus {
     match error {
-        PciError::Unsupported => AE_NOT_IMPLEMENTED,
-        PciError::BadAddress => AE_BAD_PARAMETER,
+        pci::Error::NoAccess => AE_NOT_IMPLEMENTED,
+        pci::Error::BadAddress => AE_BAD_PARAMETER,
+        pci::Error::Mapping | pci::Error::TooManyRegions => AE_NO_MEMORY,
     }
 }
 
-fn location(id: &AcpiPciId) -> PciLocation {
-    PciLocation { segment: id.segment, bus: id.bus, device: id.device, function: id.function }
+/// ACPICA's location and register, in the kernel's types.
+fn location(id: &AcpiPciId, reg: u32) -> Result<(pci::Address, u16), pci::Error> {
+    let narrow = |value: u16| u8::try_from(value).map_err(|_| pci::Error::BadAddress);
+    let address = pci::Address {
+        segment: id.segment,
+        bus: narrow(id.bus)?,
+        device: narrow(id.device)?,
+        function: narrow(id.function)?,
+    };
+    Ok((address, u16::try_from(reg).map_err(|_| pci::Error::BadAddress)?))
 }
 
 /// # Safety
@@ -353,15 +363,18 @@ pub unsafe extern "C" fn AcpiOsReadPciConfiguration(
         return AE_BAD_PARAMETER;
     }
     // SAFETY: both pointers are non-null and ACPICA supplies valid objects.
-    let location = location(&unsafe { *pci_id });
-    let dword = |reg| io::pci_read_dword(&location, reg);
-    let shift = (reg & 3) * 8;
-    let result = match width {
-        8 | 16 if shift + width <= 32 => dword(reg).map(|word| u64::from(word >> shift) & ((1u64 << width) - 1)),
-        32 if shift == 0 => dword(reg).map(u64::from),
-        64 if shift == 0 && reg <= 0xFB => dword(reg).and_then(|low| dword(reg + 4).map(|high| u64::from(low) | (u64::from(high) << 32))),
-        _ => return AE_BAD_PARAMETER,
-    };
+    let id = unsafe { *pci_id };
+    let result = location(&id, reg).and_then(|(address, reg)| match width {
+        8 => pci::read8(address, reg).map(u64::from),
+        16 => pci::read16(address, reg).map(u64::from),
+        32 => pci::read32(address, reg).map(u64::from),
+        64 => {
+            let low = pci::read32(address, reg)?;
+            let high = pci::read32(address, reg.saturating_add(4))?;
+            Ok(u64::from(low) | (u64::from(high) << 32))
+        }
+        _ => Err(pci::Error::BadAddress),
+    });
     match result {
         Ok(read) => {
             // SAFETY: checked non-null.
@@ -380,20 +393,17 @@ pub unsafe extern "C" fn AcpiOsWritePciConfiguration(pci_id: *const AcpiPciId, r
         return AE_BAD_PARAMETER;
     }
     // SAFETY: pointer is non-null and ACPICA supplies a valid object.
-    let location = location(&unsafe { *pci_id });
-    let shift = (reg & 3) * 8;
-    let result = match width {
-        8 | 16 if shift + width <= 32 => {
-            let mask = (((1u64 << width) - 1) as u32) << shift;
-            io::pci_read_dword(&location, reg)
-                .and_then(|word| io::pci_write_dword(&location, reg, (word & !mask) | (((value as u32) << shift) & mask)))
+    let id = unsafe { *pci_id };
+    let result = location(&id, reg).and_then(|(address, reg)| match width {
+        8 => pci::write8(address, reg, value as u8),
+        16 => pci::write16(address, reg, value as u16),
+        32 => pci::write32(address, reg, value as u32),
+        64 => {
+            pci::write32(address, reg, value as u32)?;
+            pci::write32(address, reg.saturating_add(4), (value >> 32) as u32)
         }
-        32 if shift == 0 => io::pci_write_dword(&location, reg, value as u32),
-        64 if shift == 0 && reg <= 0xFB => {
-            io::pci_write_dword(&location, reg, value as u32).and_then(|()| io::pci_write_dword(&location, reg + 4, (value >> 32) as u32))
-        }
-        _ => return AE_BAD_PARAMETER,
-    };
+        _ => Err(pci::Error::BadAddress),
+    });
     match result {
         Ok(()) => AE_OK,
         Err(error) => pci_status(error),
@@ -641,11 +651,11 @@ static INSTALLED: IrqSpinLock<[Option<Installed>; MAX_INTERRUPT_HANDLERS]> =
     IrqSpinLock::new([const { None }; MAX_INTERRUPT_HANDLERS]);
 
 /// Returns the interrupt configuration for an ACPICA GSI.
-fn interrupt_config(number: u32) -> Option<IrqConfig> {
+fn interrupt_config(number: u32) -> Option<IrqSpec> {
     if number < 16 {
         interrupts::isa_irq(number as u8)
     } else {
-        Some(IrqConfig { irq: Irq(number), trigger: Trigger::Level, polarity: Polarity::ActiveLow })
+        Some(IrqSpec { irq: Irq(number), trigger: Trigger::Level, polarity: Polarity::ActiveLow })
     }
 }
 

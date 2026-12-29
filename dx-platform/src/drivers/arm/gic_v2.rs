@@ -1,6 +1,7 @@
 //! ARM Generic Interrupt Controller v2 (GIC-400, Cortex-A15/A7).
 //! IDs 0–15 are SGIs, 16–31 PPIs, and 32+ SPIs.
 
+use super::gic::{self, DEFAULT_PRIORITY, FIRST_SPECIAL_ID, FIRST_SPI, PRIORITY_MASK, SGI_COUNT};
 use crate::driver;
 use crate::device::driver::{Match, ProbeError};
 use crate::device::class::interrupt_controller::{
@@ -8,7 +9,7 @@ use crate::device::class::interrupt_controller::{
 };
 use crate::device::Device;
 use dx_base::util::mmio::Mmio;
-use dx_arch::arch::percpu;
+use dx_arch::arch::{cpu, percpu};
 use dx_arch::sync::IrqSpinLock;
 use dx_base::util::irq::MAX_CPUS;
 use core::sync::atomic::{AtomicU8, Ordering};
@@ -29,14 +30,6 @@ const GICC_PMR: usize = 0x04;
 const GICC_BPR: usize = 0x08;
 const GICC_IAR: usize = 0x0C;
 const GICC_EOIR: usize = 0x10;
-
-/// Interrupt ids at and above this are special (spurious).
-const FIRST_SPECIAL_ID: u32 = 1020;
-const SGI_COUNT: u32 = 16;
-const FIRST_SPI: u32 = 32;
-/// Default interrupt priority, below the PMR threshold.
-const DEFAULT_PRIORITY: u32 = 0xA0;
-const PRIORITY_MASK: u32 = 0xF0;
 
 /// A GICv2: one distributor, plus a banked per-core CPU interface.
 pub struct GicV2 {
@@ -78,6 +71,8 @@ impl GicV2 {
             SgiFilter::AllOthers => (0b01, 0),
             SgiFilter::SelfOnly => (0b10, 0),
         };
+        // The target must see what was stored for it before the interrupt.
+        cpu::write_barrier();
         self.distributor.write32(GICD_SGIR, filter << 24 | (list as u32) << 16 | irq.0);
         Ok(())
     }
@@ -177,29 +172,10 @@ impl InterruptController for GicV2 {
         Ok(())
     }
 
-    /// Decodes `<type number flags>` cells. Type 0 is an SPI, type 1 a PPI;
-    /// the low four flag bits specify polarity and trigger mode.
     fn translate(&self, cells: &[u32]) -> Result<IrqSpec, IrqError> {
-        let &[kind, number, flags] = cells else {
-            return Err(IrqError::Unsupported);
-        };
-        let id = match kind {
-            0 => number.checked_add(FIRST_SPI),
-            1 => number.checked_add(SGI_COUNT),
-            _ => None,
-        }
-            .ok_or(IrqError::Unsupported)?;
-        let irq = Irq(id);
-        self.check(irq)?;
-
-        let (trigger, polarity) = match flags & 0xF {
-            0b0001 => (Trigger::Edge, Polarity::ActiveHigh),
-            0b0010 => (Trigger::Edge, Polarity::ActiveLow),
-            0b0100 => (Trigger::Level, Polarity::ActiveHigh),
-            0b1000 => (Trigger::Level, Polarity::ActiveLow),
-            _ => return Err(IrqError::Unsupported),
-        };
-        Ok(IrqSpec { irq, trigger, polarity })
+        let spec = gic::translate(cells)?;
+        self.check(spec.irq)?;
+        Ok(spec)
     }
 
     fn set_affinity(&self, irq: Irq, cpu: CpuId) -> Result<(), IrqError> {

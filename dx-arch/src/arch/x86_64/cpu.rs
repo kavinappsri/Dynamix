@@ -1,5 +1,6 @@
 //! x86_64 CPU control: interrupt masking, idling and the per-CPU base register.
 
+use super::msr;
 use core::arch::asm;
 
 /// The interrupt-enable bit of RFLAGS.
@@ -93,15 +94,7 @@ pub unsafe fn set_percpu_base(base: usize) {
     // SAFETY: `wrmsr` to `IA32_GS_BASE` only changes what `gs:` resolves to,
     // which nothing else in the kernel uses; `base` is canonical (it is a
     // kernel address).
-    unsafe {
-        asm!(
-        "wrmsr",
-        in("ecx") IA32_GS_BASE,
-        in("eax") base as u32,
-        in("edx") (base as u64 >> 32) as u32,
-        options(nomem, nostack, preserves_flags)
-        )
-    };
+    unsafe { msr::write(IA32_GS_BASE, base as u64) };
 }
 
 /// Returns this core's per-CPU base, or an unspecified value before setup.
@@ -112,4 +105,12 @@ pub fn percpu_base() -> usize {
     // SAFETY: reads the self pointer `set_percpu_base` stored at `gs:[0]`.
     unsafe { asm!("mov {}, gs:[0]", out(reg) base, options(nostack, preserves_flags)) };
     base
+}
+
+/// Makes earlier stores visible to other cores and devices before any later
+/// store, such as the device write that interrupts them.
+#[inline]
+pub fn write_barrier() {
+    // SAFETY: a barrier.
+    unsafe { core::arch::asm!("sfence", options(nostack, preserves_flags)) };
 }

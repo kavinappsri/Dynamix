@@ -9,11 +9,13 @@ _start:
     .word _image_size    /* image size */
 
 _execution_entry:
-    /* Enter supervisor mode with IRQ/FIQ masked. */
-    cpsid if, #0x13
-
     /* Preserve the DTB pointer. */
     mov r9, r2
+
+    bl _leave_hyp
+
+    /* Enter supervisor mode with IRQ/FIQ masked. */
+    cpsid if, #0x13
 
     /* Get the physical load address and linked VMA. */
     adr r10, _start
@@ -196,6 +198,8 @@ hang:
 
 // Entry for CPU's started by firmware
 _secondary_entry:
+    bl _leave_hyp
+
     // Supervisor mode with IRQ/FIQ masked.
     cpsid if, #0x13
 
@@ -256,3 +260,57 @@ dynamix_replace_ttbr1:
     mcr p15, 0, r0, c2, c0, 1       /* TTBR1 = new */
     isb
     bx lr
+
+/*
+ * Firmware may start a core in HYP mode. The kernel runs in supervisor mode and
+ * keeps nothing in HYP, so give supervisor mode what it uses and drop down.
+ * Returns to the caller, in supervisor mode. Uses r1 only, and no stack.
+ */
+.section .text.boot, "ax"
+.arm
+.arch_extension virt
+_leave_hyp:
+    mrs r1, cpsr
+    and r1, r1, #0x1f
+    cmp r1, #0x1a                  // HYP
+    bxne lr
+
+    // Physical timer and counter, with no virtual offset.
+    mrc p15, 4, r1, c14, c1, 0     // CNTHCTL
+    orr r1, r1, #3
+    mcr p15, 4, r1, c14, c1, 0
+    mov r1, #0
+    mcrr p15, 4, r1, r1, c14       // CNTVOFF
+
+    // Nothing traps.
+    mcr p15, 4, r1, c1, c1, 0      // HCR
+    mcr p15, 4, r1, c1, c1, 3      // HSTR
+    ldr r1, =0x33ff
+    mcr p15, 4, r1, c1, c1, 2      // HCPTR
+
+    // Supervisor mode reads these as its own ID registers.
+    mrc p15, 0, r1, c0, c0, 0
+    mcr p15, 4, r1, c0, c0, 0      // VPIDR
+    mrc p15, 0, r1, c0, c0, 5
+    mcr p15, 4, r1, c0, c0, 5      // VMPIDR
+
+    // Let supervisor mode use the GIC system registers, if the core has them.
+    mrc p15, 0, r1, c0, c1, 1      // ID_PFR1
+    tst r1, #0xf0000000
+    beq 1f
+    mrc p15, 4, r1, c12, c9, 5     // ICC_HSRE
+    orr r1, r1, #(1 << 0)          // SRE
+    orr r1, r1, #(1 << 3)          // Enable EL1 access
+    mcr p15, 4, r1, c12, c9, 5
+    isb
+
+1:
+    // Supervisor mode starts with its MMU and caches off.
+    ldr r1, =0x00c50078
+    mcr p15, 0, r1, c1, c0, 0      // SCTLR
+
+    mov r1, #0x1d3                 // Supervisor, A/I/F masked
+    msr spsr_cxsf, r1
+    msr elr_hyp, lr
+    eret
+.ltorg

@@ -22,6 +22,8 @@ pub enum SmpError {
     Timeout,
 }
 
+impl core::error::Error for SmpError {}
+
 impl fmt::Display for SmpError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

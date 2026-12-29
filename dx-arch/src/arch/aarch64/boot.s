@@ -18,6 +18,8 @@ _execution_entry:
     /* Preserve the DTB pointer. */
     mov x19, x0
 
+    bl _leave_el2
+
     /* Get the physical address of _start. */
     adrp x20, _start
     add x20, x20, #:lo12:_start
@@ -148,7 +150,13 @@ ttbr1_l2_loop:
     /* 48-bit addresses in both halves (T0SZ = T1SZ = 16). */
     movz x0, #0x3510
     movk x0, #0xb510, lsl #16
-    movk x0, #1, lsl #32
+    /* IPS: physical addresses as wide as this core has, up to 48 bits. */
+    mrs x1, id_aa64mmfr0_el1
+    and x1, x1, #0xf              /* PARange, in the same encoding */
+    mov x2, #5
+    cmp x1, x2
+    csel x1, x1, x2, lo
+    bfi x0, x1, #32, #3
     msr tcr_el1, x0
 
     msr ttbr0_el1, x28
@@ -219,6 +227,8 @@ hang:
 
 /* Entry Point for secondary CPU's */
 _secondary_entry:
+    bl _leave_el2
+
     /* the register is undefined out of reset. */
     msr tpidr_el1, xzr
 
@@ -262,4 +272,55 @@ dynamix_replace_ttbr1:
     isb
     msr ttbr1_el1, x0
     isb
+    ret
+
+.section .text.boot, "ax"
+_leave_el2:
+    mrs x9, CurrentEL
+    cmp x9, #(2 << 2)
+    b.ne 2f
+
+    mov x9, #(1 << 31)            /* HCR_EL2.RW: EL1 is AArch64, nothing traps */
+    msr hcr_el2, x9
+
+    /* Physical timer and counter, with no virtual offset. */
+    mrs x9, cnthctl_el2
+    orr x9, x9, #3
+    msr cnthctl_el2, x9
+    msr cntvoff_el2, xzr
+
+    /* No FP/SIMD or CP15 traps. */
+    mov x9, #0x33ff
+    msr cptr_el2, x9
+    msr hstr_el2, xzr
+
+    /* EL1 reads these as its own ID registers. */
+    mrs x9, midr_el1
+    msr vpidr_el2, x9
+    mrs x9, mpidr_el1
+    msr vmpidr_el2, x9
+    msr vttbr_el2, xzr
+
+    /* Let EL1 use the GIC system registers, if the core has them. */
+    mrs x9, id_aa64pfr0_el1
+    ubfx x9, x9, #24, #4
+    cbz x9, 1f
+    mrs x9, S3_4_C12_C9_5         /* ICC_SRE_EL2 */
+    orr x9, x9, #(1 << 0)         /* SRE */
+    orr x9, x9, #(1 << 3)         /* Enable EL1 access */
+    msr S3_4_C12_C9_5, x9
+    isb
+    msr S3_4_C12_C11_0, xzr       /* ICH_HCR_EL2 */
+
+1:
+    /* EL1 starts with its MMU and caches off (only the reserved ones are set). */
+    movz x9, #0x0800
+    movk x9, #0x30d0, lsl #16
+    msr sctlr_el1, x9
+
+    mov x10, #0x3c5               /* EL1h, DAIF masked */
+    msr spsr_el2, x10
+    msr elr_el2, x30
+    eret
+2:
     ret

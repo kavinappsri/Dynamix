@@ -32,6 +32,10 @@ cargo run --release --target <YOUR_TARGET>
 The supported targets are `aarch64-unknown-none` (the default), `armv7a-none-eabi` and `x86_64-unknown-none`. For x64,
 the run script also builds the UEFI loader, which boots the kernel.
 
+On ARM, QEMU emulates a GICv2 by default. Set `DYNAMIX_GIC=3` to get a GICv3 instead,
+`DYNAMIX_EL2=on` to start the kernel at EL2 (HYP on 32-bit), `DYNAMIX_VIRTIO=pci` for a PCI keyboard, and `DYNAMIX_NO_KEYBOARD=1` to use the shell over the
+serial port.
+
 The run scripts are `zsh` scripts, so you'll need `zsh` installed.
 
 For running it on actual hardware, please note first that __I ABSOLUTELY CANNOT GUARANTEE THE SAFETY OF THE DEVICE YOU'RE

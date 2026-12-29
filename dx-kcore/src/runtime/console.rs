@@ -1,6 +1,5 @@
 //! The console serial port, shared by the kernel log and fault reports.
 
-use alloc::boxed::Box;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
@@ -32,38 +31,32 @@ impl core::fmt::Write for SerialWriter<'_> {
     }
 }
 
-struct Slot(&'static dyn Serial);
-
-static CONSOLE: AtomicPtr<Slot> = AtomicPtr::new(ptr::null_mut());
+/// A `dyn Serial` pointer is two words, too wide for one atomic, so this holds a
+/// pointer to a `'static` slot containing it.
+static CONSOLE: AtomicPtr<&'static dyn Serial> = AtomicPtr::new(ptr::null_mut());
 
 /// Makes `serial` the console, replacing any earlier choice.
-pub fn set(serial: &'static dyn Serial) {
-    // One small allocation per choice, which happens once or twice at boot. It
-    // is never freed, because readers may still hold the old slot.
-    let slot = Box::into_raw(Box::new(Slot(serial)));
-    CONSOLE.store(slot, Ordering::Release);
+pub fn set(serial: &'static &'static dyn Serial) {
+    CONSOLE.store(ptr::from_ref(serial).cast_mut(), Ordering::Release);
 }
 
 /// Makes `serial` the console unless one was already chosen.
-pub fn set_default(serial: &'static dyn Serial) {
-    if CONSOLE.load(Ordering::Acquire).is_null() {
-        let slot = Box::into_raw(Box::new(Slot(serial)));
-        if CONSOLE
-            .compare_exchange(ptr::null_mut(), slot, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            // SAFETY: `slot` came from `Box::into_raw` above and was never published.
-            drop(unsafe { Box::from_raw(slot) });
-        }
-    }
+pub fn set_default(serial: &'static &'static dyn Serial) {
+    // Losing the exchange means a console was already chosen.
+    let _ = CONSOLE.compare_exchange(
+        ptr::null_mut(),
+        ptr::from_ref(serial).cast_mut(),
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    );
 }
 
 /// The console, if one was chosen.
 #[inline]
 pub fn get() -> Option<&'static dyn Serial> {
-    // SAFETY: `CONSOLE` holds null or a pointer leaked from a `Box` by `set` or
-    // `set_default`, which is never freed.
-    unsafe { CONSOLE.load(Ordering::Acquire).as_ref() }.map(|slot| slot.0)
+    // SAFETY: `CONSOLE` holds null or a pointer made from a `'static` reference,
+    // and nothing writes through it.
+    unsafe { CONSOLE.load(Ordering::Acquire).as_ref() }.copied()
 }
 
 /// Serializes [`with_exclusive`] users.

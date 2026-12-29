@@ -1,12 +1,12 @@
 //! x86_64 local and I/O APIC interrupt controller.
 //!
-//! Limitations: routes device interrupts only to the boot core; no MSI/MSI-X,
-//! NMI wiring, IMCR, or TSC-deadline mode.
+//! Limitations: routes device interrupts only to the boot core; a fixed number of
+//! MSI vectors, no NMI wiring, IMCR, or TSC-deadline mode.
 
-use core::arch::asm;
+use dx_arch::arch::msr;
 
 use crate::device::class::interrupt_controller::{
-    Claim, InterruptController, IpiTarget, Irq, IrqError, Polarity, Trigger,
+    Claim, InterruptController, IpiTarget, Irq, IrqError, MessageIrq, Polarity, Trigger,
 };
 use dx_acpi::MadtEntry;
 use dx_base::mem::addr::{PhysAddr, PhysRange};
@@ -15,7 +15,7 @@ use crate::device::driver::{Match, ProbeError};
 use crate::device::class::{event_timer, interrupt_controller};
 use dx_acpi::Acpi;
 use crate::device::Device;
-use dx_kcore::runtime::interrupts::IrqConfig;
+use dx_kcore::runtime::interrupts::IrqSpec;
 use dx_base::util::mmio::Mmio;
 use dx_arch::arch::mmu;
 use dx_arch::sync::{IrqSpinLock, StaticCell};
@@ -34,7 +34,12 @@ const SOFTWARE_IRQ_COUNT: u32 = 16;
 /// Local APIC interrupt lines, not I/O APIC pins.
 const LOCAL_IRQ_BASE: u32 = SOFTWARE_IRQ_BASE + SOFTWARE_IRQ_COUNT;
 const LOCAL_IRQ_COUNT: u32 = 1;
-const IRQ_COUNT: u32 = LOCAL_IRQ_BASE + LOCAL_IRQ_COUNT;
+/// Message-signalled interrupts: a number and a vector each, no I/O APIC pin.
+const MESSAGE_IRQ_BASE: u32 = LOCAL_IRQ_BASE + LOCAL_IRQ_COUNT;
+const MESSAGE_IRQ_COUNT: u32 = 64;
+const IRQ_COUNT: u32 = MESSAGE_IRQ_BASE + MESSAGE_IRQ_COUNT;
+/// Where a message is written to reach a local APIC.
+const MESSAGE_ADDRESS: u64 = 0xFEE0_0000;
 
 /// The local APIC timer's interrupt, for the timer service.
 pub const LOCAL_TIMER_IRQ: Irq = Irq(LOCAL_IRQ_BASE);
@@ -88,21 +93,6 @@ const REDIR_MASKED: u32 = 1 << 16;
 
 static APIC: StaticCell<Apic> = StaticCell::uninit();
 
-fn rdmsr(msr: u32) -> u64 {
-    let (lo, hi): (u32, u32);
-    // SAFETY: callers only read architectural APIC MSRs.
-    unsafe { asm!("rdmsr", in("ecx") msr, out("eax") lo, out("edx") hi, options(nomem, nostack, preserves_flags)) };
-    (hi as u64) << 32 | lo as u64
-}
-
-fn wrmsr(msr: u32, value: u64) {
-    // SAFETY: callers only write architectural APIC MSRs.
-    unsafe {
-        asm!("wrmsr", in("ecx") msr, in("eax") value as u32, in("edx") (value >> 32) as u32,
-        options(nostack, preserves_flags))
-    };
-}
-
 /// The local APIC, in whichever mode firmware left it.
 #[derive(Clone, Copy)]
 enum Lapic {
@@ -114,14 +104,16 @@ impl Lapic {
     fn read(self, reg: usize) -> u32 {
         match self {
             Lapic::Xapic(mmio) => mmio.read32(reg),
-            Lapic::X2apic => rdmsr(0x800 + (reg >> 4) as u32) as u32,
+            // SAFETY: an architectural APIC register, on a CPU with a local APIC.
+            Lapic::X2apic => unsafe { msr::read(0x800 + (reg >> 4) as u32) as u32 },
         }
     }
 
     fn write(self, reg: usize, value: u32) {
         match self {
             Lapic::Xapic(mmio) => mmio.write32(reg, value),
-            Lapic::X2apic => wrmsr(0x800 + (reg >> 4) as u32, value as u64),
+            // SAFETY: an architectural APIC register, on a CPU with a local APIC.
+            Lapic::X2apic => unsafe { msr::write(0x800 + (reg >> 4) as u32, value as u64) },
         }
     }
 
@@ -138,7 +130,8 @@ impl Lapic {
 
     fn self_ipi(self, vector: u8) {
         match self {
-            Lapic::X2apic => wrmsr(MSR_X2APIC_SELF_IPI, vector as u64),
+            // SAFETY: an architectural APIC register, on a CPU with a local APIC.
+            Lapic::X2apic => unsafe { msr::write(MSR_X2APIC_SELF_IPI, vector as u64) },
             Lapic::Xapic(_) => {
                 // Fixed delivery to this core.
                 self.write(LAPIC_ICR_LOW, vector as u32 | (1 << 14) | (0b01 << 18));
@@ -188,7 +181,8 @@ impl Lapic {
         let low = command | shorthand;
         match self {
             // One 64-bit write sends it.
-            Lapic::X2apic => wrmsr(MSR_X2APIC_ICR, (apic_id as u64) << 32 | low as u64),
+            // SAFETY: an architectural APIC register, on a CPU with a local APIC.
+            Lapic::X2apic => unsafe { msr::write(MSR_X2APIC_ICR, (apic_id as u64) << 32 | low as u64) },
             Lapic::Xapic(mmio) => {
                 // The destination and command halves must not be split by
                 // an interrupt handler that sends an IPI of its own.
@@ -240,6 +234,7 @@ struct Dynamic {
     irq_to_vector: [u8; IRQ_COUNT as usize],
     vector_to_irq: [u16; 256],
     next_vector: u8,
+    messages: u32,
 }
 
 impl Dynamic {
@@ -323,10 +318,13 @@ impl InterruptController for Apic {
     fn init_this_cpu(&self) -> Result<(), IrqError> {
         // A core comes out of reset in xAPIC mode. The architecture requires
         // enabling the APIC before switching it to x2APIC, so do it in two steps.
-        let base = rdmsr(MSR_APIC_BASE) | APIC_BASE_ENABLE;
-        wrmsr(MSR_APIC_BASE, base);
+        // SAFETY: an architectural APIC register, on a CPU with a local APIC.
+        let base = unsafe { msr::read(MSR_APIC_BASE) } | APIC_BASE_ENABLE;
+        // SAFETY: an architectural APIC register, on a CPU with a local APIC.
+        unsafe { msr::write(MSR_APIC_BASE, base) };
         if matches!(self.lapic, Lapic::X2apic) {
-            wrmsr(MSR_APIC_BASE, base | APIC_BASE_X2APIC);
+            // SAFETY: an architectural APIC register, on a CPU with a local APIC.
+            unsafe { msr::write(MSR_APIC_BASE, base | APIC_BASE_X2APIC) };
         }
         self.lapic.write(LAPIC_TPR, 0);
         self.lapic.write(LAPIC_SVR, LAPIC_SVR_ENABLE | SPURIOUS_VECTOR as u32);
@@ -356,6 +354,10 @@ impl InterruptController for Apic {
     }
 
     fn disable(&self, irq: Irq) -> Result<(), IrqError> {
+        // Masked at the device, not here.
+        if (MESSAGE_IRQ_BASE..IRQ_COUNT).contains(&irq.0) {
+            return Ok(());
+        }
         if irq.0 >= SOFTWARE_IRQ_BASE {
             return Err(IrqError::Unsupported);
         }
@@ -367,6 +369,10 @@ impl InterruptController for Apic {
     }
 
     fn configure(&self, irq: Irq, trigger: Trigger, polarity: Polarity) -> Result<(), IrqError> {
+        // A message is an edge by nature.
+        if (MESSAGE_IRQ_BASE..IRQ_COUNT).contains(&irq.0) && trigger == Trigger::Edge {
+            return Ok(());
+        }
         if irq.0 >= SOFTWARE_IRQ_BASE {
             return Err(IrqError::Unsupported);
         }
@@ -389,11 +395,8 @@ impl InterruptController for Apic {
         } else if vector >= FIRST_SOFTWARE_VECTOR && vector < FIRST_SOFTWARE_VECTOR + SOFTWARE_IRQ_COUNT as u8 {
             SOFTWARE_IRQ_BASE + (vector - FIRST_SOFTWARE_VECTOR) as u32
         } else {
-            match self.dynamic.lock().vector_to_irq[vector as usize] {
-                // Report unassigned vectors so they still receive an EOI.
-                NO_IRQ => NO_IRQ as u32,
-                irq => irq as u32,
-            }
+            // An unassigned vector comes out as `NO_IRQ`, so it still gets an EOI.
+            self.dynamic.lock().vector_to_irq[vector as usize] as u32
         };
         Some(Claim { irq: Irq(irq), raw: vector as u32 })
     }
@@ -407,9 +410,27 @@ impl InterruptController for Apic {
         ((n as u32) < SOFTWARE_IRQ_COUNT).then(|| Irq(SOFTWARE_IRQ_BASE + n as u32))
     }
 
-    fn isa_irq(&self, line: u8) -> Option<IrqConfig> {
+    fn allocate_message(&self) -> Result<MessageIrq, IrqError> {
+        let mut dynamic = self.dynamic.lock();
+        if dynamic.messages >= MESSAGE_IRQ_COUNT {
+            return Err(IrqError::NoFreeVectors);
+        }
+        let irq = MESSAGE_IRQ_BASE + dynamic.messages;
+        let vector = dynamic.vector_for(irq)?;
+        dynamic.messages += 1;
+        // Physical destination, fixed delivery, to the boot core.
+        Ok(MessageIrq {
+            irq: Irq(irq),
+            trigger: Trigger::Edge,
+            polarity: Polarity::ActiveHigh,
+            address: MESSAGE_ADDRESS | u64::from(self.boot_apic_id & 0xFF) << 12,
+            data: u32::from(vector),
+        })
+    }
+
+    fn isa_irq(&self, line: u8) -> Option<IrqSpec> {
         let isa = self.isa.get(line as usize)?;
-        Some(IrqConfig { irq: Irq(isa.gsi), trigger: isa.trigger, polarity: isa.polarity })
+        Some(IrqSpec { irq: Irq(isa.gsi), trigger: isa.trigger, polarity: isa.polarity })
     }
 
     fn raise_self(&self, irq: Irq) -> Result<(), IrqError> {
@@ -527,7 +548,8 @@ fn init(dev: &Device) -> Result<&'static dyn InterruptController, IrqError> {
     disable_legacy_pic();
 
     // Use the local APIC mode configured by firmware.
-    let base_msr = rdmsr(MSR_APIC_BASE);
+    // SAFETY: an architectural APIC register, on a CPU with a local APIC.
+    let base_msr = unsafe { msr::read(MSR_APIC_BASE) };
     let lapic = if base_msr & APIC_BASE_X2APIC != 0 {
         Lapic::X2apic
     } else {
@@ -571,6 +593,7 @@ fn init(dev: &Device) -> Result<&'static dyn InterruptController, IrqError> {
             irq_to_vector: [0; IRQ_COUNT as usize],
             vector_to_irq: [NO_IRQ; 256],
             next_vector: FIRST_DYNAMIC_VECTOR,
+            messages: 0,
         }),
     });
     

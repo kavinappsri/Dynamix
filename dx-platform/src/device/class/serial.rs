@@ -26,13 +26,18 @@ pub fn iter() -> Iter<Entry<dyn Serial>> {
 /// Makes `entry` the console.
 pub fn prefer(entry: &'static Entry<dyn Serial>) {
     SERIALS.prefer(entry);
-    console::set(entry.handle);
+    console::set(&entry.handle);
 }
 
 /// Registers the serial port started on `device` by a driver's probe.
 pub fn register(device: &'static Device, uart: impl Serial + 'static) -> &'static dyn Serial {
-    let uart: &'static dyn Serial = Box::leak(Box::new(uart));
-    SERIALS.register(device, uart);
-    console::set_default(uart);
+    let uart = Box::leak(Box::new(uart));
+    register_static(device, uart);
     uart
+}
+
+/// Registers a port the driver keeps its own reference to.
+pub fn register_static(device: &'static Device, uart: &'static dyn Serial) {
+    let entry = SERIALS.register(device, uart);
+    console::set_default(&entry.handle);
 }

@@ -1,5 +1,6 @@
 //! Starting secondary CPUs.
 
+use super::msr;
 use core::arch::{asm, global_asm};
 use dx_base::mem::addr::{PhysAddr, PhysRange};
 pub use crate::arch::smp_types::{CpuStart, SmpUnsupported};
@@ -107,10 +108,8 @@ pub fn prepare_cpu(cpu_index: usize, stack_top: usize, entry: extern "C" fn(usiz
 
 fn read_efer() -> u64 {
     const IA32_EFER: u32 = 0xC000_0080;
-    let (low, high): (u32, u32);
     // SAFETY: EFER exists on every long-mode CPU.
-    unsafe { asm!("rdmsr", in("ecx") IA32_EFER, out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags)) };
-    (u64::from(high) << 32) | u64::from(low)
+    unsafe { msr::read(IA32_EFER) }
 }
 /// Call once every CPU is up: the trampoline's identity mapping goes.
 pub fn finish_bringup() {
