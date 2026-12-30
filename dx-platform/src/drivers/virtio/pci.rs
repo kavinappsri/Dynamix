@@ -137,7 +137,8 @@ impl Transport for PciTransport {
                 true
             }
             Ok(PciInterrupt::Line) => true,
-            Err(_) => false,
+            // Virtio only defines MSI-X and INTx, so poll.
+            Ok(PciInterrupt::Message) | Err(_) => false,
         }
     }
 }

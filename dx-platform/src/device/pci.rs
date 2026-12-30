@@ -7,7 +7,7 @@
 //! bridge windows are assigned during the walk. Drivers use [`Device::pci_bar`],
 //! [`Device::pci_enable`] and [`Device::pci_request_irq`].
 //!
-//! TODO: I/O BARs, MSI without MSI-X, INTx on ACPI machines (`_PRT`), MSI on
+//! TODO: I/O BARs, INTx on ACPI machines (`_PRT`), MSI on
 //! ARM (needs the ITS), ARI, and ACPI root buses that no bridge leads to.
 
 use alloc::boxed::Box;
@@ -53,6 +53,12 @@ const COMMAND_MASTER: u16 = 1 << 2;
 const COMMAND_INTX_DISABLE: u16 = 1 << 10;
 const STATUS_CAPABILITIES: u16 = 1 << 4;
 
+const CAPABILITY_MSI: u8 = 0x05;
+const MSI_ENABLE: u16 = 1;
+/// How many messages the function may send, as a power of two.
+const MSI_MULTIPLE: u16 = 0b111 << 4;
+const MSI_64BIT: u16 = 1 << 7;
+const MSI_MASKABLE: u16 = 1 << 8;
 const CAPABILITY_MSIX: u8 = 0x11;
 const MSIX_ENABLE: u16 = 1 << 15;
 const MSIX_FUNCTION_MASK: u16 = 1 << 14;
@@ -416,6 +422,8 @@ pub enum PciInterrupt {
     Line,
     /// Its own MSI-X message, from table entry 0.
     MessageX,
+    /// Its own MSI message, for functions without MSI-X.
+    Message,
 }
 
 impl Device {
@@ -458,8 +466,8 @@ impl Device {
         found
     }
 
-    /// Hooks the function's interrupt: MSI-X where the controller can take
-    /// messages, otherwise its INTx line.
+    /// Hooks the function's interrupt: MSI-X or MSI where the controller can
+    /// take messages, otherwise its INTx line.
     pub fn pci_request_irq(
         &self,
         handler: impl Fn(Irq) -> IrqStatus + Send + Sync + 'static,
@@ -486,6 +494,31 @@ impl Device {
             let control = pci::read16(address, capability + 2).map_err(config)?;
             pci::write16(address, capability + 2, (control | MSIX_ENABLE) & !MSIX_FUNCTION_MASK).map_err(config)?;
             return Ok(PciInterrupt::MessageX);
+        }
+
+        let msi = self.pci_capabilities().into_iter().find(|&(id, _)| id == CAPABILITY_MSI);
+        if let Some((_, capability)) = msi
+            && let Ok(message) = interrupts::allocate_message()
+        {
+            let config = |_| ProbeError::InitFailed;
+            interrupts::request_irq(message.irq, message.trigger, message.polarity, handler)
+                .map_err(|_| ProbeError::InitFailed)?;
+
+            let control = pci::read16(address, capability + 2).map_err(config)?;
+            pci::write32(address, capability + 4, message.address as u32).map_err(config)?;
+            // The data register, and the mask after it, move up for 64-bit.
+            let data = if control & MSI_64BIT != 0 {
+                pci::write32(address, capability + 8, (message.address >> 32) as u32).map_err(config)?;
+                capability + 12
+            } else {
+                capability + 8
+            };
+            pci::write16(address, data, message.data as u16).map_err(config)?;
+            if control & MSI_MASKABLE != 0 {
+                pci::write32(address, data + 4, 0).map_err(config)?;
+            }
+            pci::write16(address, capability + 2, (control & !MSI_MULTIPLE) | MSI_ENABLE).map_err(config)?;
+            return Ok(PciInterrupt::Message);
         }
 
         let spec = self.pci_line()?;

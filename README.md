@@ -36,6 +36,9 @@ On ARM, QEMU emulates a GICv2 by default. Set `DYNAMIX_GIC=3` to get a GICv3 ins
 `DYNAMIX_EL2=on` to start the kernel at EL2 (HYP on 32-bit), `DYNAMIX_VIRTIO=pci` for a PCI keyboard, and `DYNAMIX_NO_KEYBOARD=1` to use the shell over the
 serial port.
 
+Set `DYNAMIX_DISK=<image>` to attach a raw disk image, and `DYNAMIX_DISK_TYPE=ahci` or `nvme` to attach it as something
+other than virtio.
+
 The run scripts are `zsh` scripts, so you'll need `zsh` installed.
 
 ### Tests

@@ -4,6 +4,8 @@ pub mod rockchip;
 pub mod arm;
 pub mod input;
 pub mod virtio;
+#[cfg(feature = "driver-pci")]
+pub mod storage;
 pub mod uart_rx;
 #[cfg(feature = "driver-pci")]
 pub mod pci_host;

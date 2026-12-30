@@ -18,12 +18,19 @@ KEYBOARD_ARGS=(-device virtio-keyboard-device)
 # Without a keyboard the shell reads the serial port.
 [[ -n "$DYNAMIX_NO_KEYBOARD" ]] && KEYBOARD_ARGS=()
 
-# DYNAMIX_DISK=<image> attaches it as a virtio block device.
+# DYNAMIX_DISK=<image> attaches it as a disk; DYNAMIX_DISK_TYPE picks the kind:
+# virtio (the default), ahci or nvme.
 DISK_ARGS=()
 if [[ -n "$DYNAMIX_DISK" ]]; then
+  DISK_ARGS=(-drive "file=$DYNAMIX_DISK,format=raw,if=none,id=disk0")
   BUS=device
   [[ "$DYNAMIX_VIRTIO" == pci ]] && BUS=pci
-  DISK_ARGS=(-drive "file=$DYNAMIX_DISK,format=raw,if=none,id=disk0" -device "virtio-blk-$BUS,drive=disk0")
+  case "${DYNAMIX_DISK_TYPE:-virtio}" in
+    virtio) DISK_ARGS+=(-device "virtio-blk-$BUS,drive=disk0") ;;
+    ahci)   DISK_ARGS+=(-device ahci,id=ahci0 -device ide-hd,drive=disk0,bus=ahci0.0) ;;
+    nvme)   DISK_ARGS+=(-device nvme,drive=disk0,serial=dynamix0) ;;
+    *)      echo "unknown DYNAMIX_DISK_TYPE: $DYNAMIX_DISK_TYPE" >&2; exit 1 ;;
+  esac
 fi
 
 qemu-system-aarch64 \
