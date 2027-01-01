@@ -110,9 +110,11 @@ fn pick_archiver(build: &mut cc::Build, target: &str, underscored: &str) {
     } else {
         find_in_path(compiler_path.to_str().unwrap())
     };
-    let sibling = compiler_path.and_then(|path| path.parent().map(|dir| dir.join("llvm-ar"))).filter(|path| path.is_file());
 
-    if let Some(llvm_ar) = sibling.or_else(|| find_in_path("llvm-ar")) {
+    let ar_bin = format!("llvm-ar{}", env::consts::EXE_SUFFIX);
+    let sibling = compiler_path.and_then(|path| path.parent().map(|dir| dir.join(&ar_bin))).filter(|path| path.is_file());
+
+    if let Some(llvm_ar) = sibling.or_else(|| find_in_path(&ar_bin)) {
         build.archiver(llvm_ar);
     }
 }

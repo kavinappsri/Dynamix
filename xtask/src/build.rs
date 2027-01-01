@@ -87,7 +87,8 @@ fn objcopy() -> Result<PathBuf> {
     let path = Path::new(&sysroot)
         .join("lib/rustlib")
         .join(host)
-        .join("bin/llvm-objcopy");
+        .join("bin")
+        .join(format!("llvm-objcopy{}", std::env::consts::EXE_SUFFIX));
     if path.is_file() {
         Ok(path)
     } else {
