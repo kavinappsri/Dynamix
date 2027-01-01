@@ -129,6 +129,7 @@ dependencies = [
  "dx-arch",
  "dx-base",
  "dx-kcore",
+ "filesystem",
 ]
 
 [[package]]
@@ -137,6 +138,15 @@ version = "0.2.0"
 dependencies = [
  "dx-arch-host",
  "dx-base",
+ "filesystem",
+]
+
+[[package]]
+name = "filesystem"
+version = "0.2.0"
+dependencies = [
+ "dx-base",
+ "dx-kcore",
 ]
 
 [[package]]
@@ -159,6 +169,7 @@ dependencies = [
  "dx-base",
  "dx-kcore",
  "dx-platform",
+ "filesystem",
 ]
 
 [[package]]

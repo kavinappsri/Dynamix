@@ -1,11 +1,11 @@
 //! Registry of bound block devices.
 //!
-//! The [`BlockDevice`] trait belongs to [`dx_kcore::runtime::block`]; it is
-//! re-exported here for drivers.
+//! The [`BlockDevice`] trait belongs to [`filesystem::block`], whose layer uses
+//! it; it is re-exported here for drivers.
 
 use crate::device::Device;
 use crate::device::registry::{Class, Entry};
-pub use dx_kcore::runtime::block::{BlockDevice, BlockError};
+pub use filesystem::block::{BlockDevice, BlockError};
 use dx_base::util::append_list::Iter;
 
 static DISKS: Class<dyn BlockDevice> = Class::new();

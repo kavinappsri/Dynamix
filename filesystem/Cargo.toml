@@ -1,0 +1,16 @@
+[package]
+name = "filesystem"
+version.workspace = true
+edition = "2024"
+
+[lib]
+test = false
+bench = false
+
+[features]
+# Sleep on the kernel's locks. Without it the crate builds for host tests.
+kernel = ["dep:dx-kcore"]
+
+[dependencies]
+dx-base = { path = "../dx-base" }
+dx-kcore = { path = "../dx-kcore", optional = true }

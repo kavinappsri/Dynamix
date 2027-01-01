@@ -1,6 +1,6 @@
 //! Kernel runtime services.
 
-pub mod block;
+pub mod clock;
 pub mod console;
 pub mod interrupts;
 pub mod ipi;

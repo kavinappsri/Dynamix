@@ -1,9 +1,11 @@
 //! Task scheduler.
 
+mod mutex;
 mod percpu;
 mod task;
 mod wait;
 
+pub use mutex::{Mutex, MutexGuard};
 pub use percpu::MAX_CPUS;
 pub use task::{JoinHandle, SpawnError, Task, TaskId};
 pub use wait::WaitQueue;

@@ -10,11 +10,13 @@ bench = false
 [features]
 default = []
 
-board-qemu-virt = ["driver-pl011", "driver-fw-cfg", "driver-ramfb", "driver-gic-v2", "driver-gic-v3", "driver-virtio-input", "driver-virtio-blk", "driver-pci"]
+board-qemu-virt = ["driver-pl011", "driver-pl031", "driver-fw-cfg", "driver-ramfb", "driver-gic-v2", "driver-gic-v3", "driver-virtio-input", "driver-virtio-blk", "driver-pci"]
 board-rk3126 = ["driver-dw-8250", "driver-rk3126-cru", "driver-rk3126-vop"]
-board-qemu-x64 = ["driver-ns16550", "driver-i8042", "driver-pci", "driver-virtio-input", "driver-virtio-blk"]
+board-qemu-x64 = ["driver-cmos-rtc", "driver-ns16550", "driver-i8042", "driver-pci", "driver-virtio-input", "driver-virtio-blk"]
 
 driver-pl011 = []
+driver-pl031 = []
+driver-cmos-rtc = []
 driver-pci = []
 driver-virtio-blk = []
 driver-gic-v2 = []
@@ -34,3 +36,4 @@ dx-acpi = { path = "../dx-acpi" }
 dx-arch = { path = "../dx-arch" }
 dx-base = { path = "../dx-base" }
 dx-kcore = { path = "../dx-kcore" }
+filesystem = { path = "../filesystem", features = ["kernel"] }

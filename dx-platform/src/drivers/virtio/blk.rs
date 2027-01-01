@@ -20,7 +20,7 @@ use dx_arch::arch::mmu;
 use dx_base::mem::addr::PhysAddr;
 use dx_kcore::mem::pmm;
 use dx_kcore::runtime::interrupts::{self, IrqStatus};
-use dx_kcore::runtime::sched::WaitQueue;
+use dx_kcore::runtime::sched::{Mutex, MutexGuard, WaitQueue};
 use dx_kcore::runtime::timer;
 
 const FEATURE_READ_ONLY: u32 = 1 << 5;
@@ -55,28 +55,19 @@ struct VirtioDisk {
     block_count: u64,
     features: u32,
     irq_driven: AtomicBool,
-    /// Set while a request owns the queue and the bounce buffer.
-    busy: AtomicBool,
-    idle: WaitQueue,
+    /// Held by the request that owns the queue and the bounce buffer.
+    owner: Mutex<()>,
     completion: WaitQueue,
     /// The device stopped answering and may still own our buffers.
     dead: AtomicBool,
 }
 
 /// Exclusive use of the queue and buffers.
-struct Request<'a>(&'a VirtioDisk);
-
-impl Drop for Request<'_> {
-    fn drop(&mut self) {
-        self.0.busy.store(false, Ordering::Release);
-        self.0.idle.notify_one();
-    }
-}
+type Request<'a> = MutexGuard<'a, ()>;
 
 impl VirtioDisk {
     fn begin_request(&self) -> Result<Request<'_>, BlockError> {
-        self.idle.wait_until(|| !self.busy.swap(true, Ordering::Acquire));
-        let request = Request(self);
+        let request = self.owner.lock();
         if self.dead.load(Ordering::Acquire) {
             return Err(BlockError::Timeout);
         }
@@ -240,8 +231,7 @@ fn probe(dev: &'static Device) -> Result<(), ProbeError> {
         block_count: sectors / (block_size / SECTOR_SIZE) as u64,
         features,
         irq_driven: AtomicBool::new(false),
-        busy: AtomicBool::new(false),
-        idle: WaitQueue::new(),
+        owner: Mutex::new(()),
         completion: WaitQueue::new(),
         dead: AtomicBool::new(false),
     }));

@@ -13,9 +13,9 @@ use core::time::Duration;
 
 use dx_arch::arch::mmu;
 use dx_base::mem::addr::PhysAddr;
+use filesystem::block::BlockError;
 use dx_kcore::mem::pmm;
-use dx_kcore::runtime::block::BlockError;
-use dx_kcore::runtime::sched::WaitQueue;
+use dx_kcore::runtime::sched::{Mutex, MutexGuard};
 use dx_kcore::runtime::timer;
 
 use crate::device::driver::ProbeError;
@@ -72,22 +72,20 @@ impl Dma {
 
 /// Lets one request at a time own a queue and its buffers.
 struct Gate {
-    busy: AtomicBool,
-    idle: WaitQueue,
+    lock: Mutex<()>,
     /// The device stopped answering.
     dead: AtomicBool,
 }
 
-struct Owner<'a>(&'a Gate);
+type Owner<'a> = MutexGuard<'a, ()>;
 
 impl Gate {
     const fn new() -> Gate {
-        Gate { busy: AtomicBool::new(false), idle: WaitQueue::new(), dead: AtomicBool::new(false) }
+        Gate { lock: Mutex::new(()), dead: AtomicBool::new(false) }
     }
 
     fn enter(&self) -> Result<Owner<'_>, BlockError> {
-        self.idle.wait_until(|| !self.busy.swap(true, Ordering::Acquire));
-        let owner = Owner(self);
+        let owner = self.lock.lock();
         if self.dead.load(Ordering::Acquire) {
             return Err(BlockError::Timeout);
         }
@@ -96,13 +94,6 @@ impl Gate {
 
     fn kill(&self) {
         self.dead.store(true, Ordering::Release);
-    }
-}
-
-impl Drop for Owner<'_> {
-    fn drop(&mut self) {
-        self.0.busy.store(false, Ordering::Release);
-        self.0.idle.notify_one();
     }
 }
 

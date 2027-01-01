@@ -31,3 +31,4 @@ ovmf/
 .lldbinit
 
 /scripts/spcr.aml
+/fat32.img

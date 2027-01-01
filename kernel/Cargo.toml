@@ -18,6 +18,7 @@ selftest = []
 dx-arch = { path = "../dx-arch" }
 dx-base = { path = "../dx-base" }
 dx-kcore = { path = "../dx-kcore" }
+filesystem = { path = "../filesystem", features = ["kernel"] }
 
 [target.'cfg(any(target_arch = "aarch64", target_arch = "arm"))'.dependencies]
 dx-platform = { path = "../dx-platform", default-features = false, features = ["board-qemu-virt"] }

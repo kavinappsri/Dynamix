@@ -1,4 +1,4 @@
-//! Block devices: storage addressed in fixed-size blocks.
+//! Block devices
 
 use dx_base::util::error::impl_error;
 

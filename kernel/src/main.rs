@@ -15,6 +15,7 @@ pub mod keyboard;
 pub mod output;
 pub mod selftest;
 pub mod shell;
+pub mod storage;
 pub mod text_display;
 
 use core::panic::PanicInfo;
@@ -59,6 +60,8 @@ fn kernel_main(boot_info: &'static mut BootInfo<'static>) -> ! {
     boot::start_scheduler().unwrap_or_else(boot_failed);
     boot::start_secondary_cpus(hardware);
     boot::report_power();
+    storage::scan();
+    storage::mount_root();
 
     // The shell reads the keyboard, or else the serial port.
     let keyboard = keyboards::primary().map(KeyboardStream::new);

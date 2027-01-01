@@ -13,10 +13,31 @@ host-tests = []
 
 [dependencies]
 dx-base = { path = "../dx-base" }
+filesystem = { path = "../filesystem" }
 dx-arch = { path = "host-arch", package = "dx-arch-host" }
 
 [[test]]
 name = "addr"
+required-features = ["host-tests"]
+
+[[test]]
+name = "fat32"
+required-features = ["host-tests"]
+
+[[test]]
+name = "time"
+required-features = ["host-tests"]
+
+[[test]]
+name = "vfs"
+required-features = ["host-tests"]
+
+[[test]]
+name = "volume"
+required-features = ["host-tests"]
+
+[[test]]
+name = "block"
 required-features = ["host-tests"]
 
 [[test]]

@@ -20,6 +20,7 @@ KEYBOARD_ARGS=(-device virtio-keyboard-device)
 
 # DYNAMIX_DISK=<image> attaches it as a disk; DYNAMIX_DISK_TYPE picks the kind:
 # virtio (the default), ahci or nvme.
+DYNAMIX_DISK="fat32.img"
 DISK_ARGS=()
 if [[ -n "$DYNAMIX_DISK" ]]; then
   DISK_ARGS=(-drive "file=$DYNAMIX_DISK,format=raw,if=none,id=disk0")

@@ -1,7 +1,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 
-use dx_kcore::runtime::sched::{self, WaitQueue};
+use dx_kcore::runtime::sched::{self, Mutex, WaitQueue};
 use dx_kcore::runtime::{timer, work};
 
 const PATIENCE: Duration = Duration::from_millis(1500);
@@ -348,6 +348,42 @@ fn worker_runs_work() -> Result<(), &'static str> {
     Ok(())
 }
 
+static COUNTER: Mutex<u32> = Mutex::new(0);
+
+/// Tasks sleep while holding the lock, so the others have to queue for it.
+fn mutex_excludes() -> Result<(), &'static str> {
+    const TASKS: u32 = 4;
+    const ROUNDS: u32 = 10;
+    *COUNTER.lock() = 0;
+
+    let held = COUNTER.lock();
+    if COUNTER.try_lock().is_some() {
+        return Err("a held mutex was taken again");
+    }
+    drop(held);
+
+    let mut handles = alloc::vec::Vec::new();
+    for _ in 0..TASKS {
+        let handle = sched::spawn("test/mutex", || {
+            for _ in 0..ROUNDS {
+                let mut count = COUNTER.lock();
+                let before = *count;
+                sched::sleep(Duration::from_millis(1));
+                *count = before + 1;
+            }
+        })
+            .map_err(|_| "spawn failed")?;
+        handles.push(handle);
+    }
+    for handle in handles {
+        handle.join();
+    }
+    if *COUNTER.lock() != TASKS * ROUNDS {
+        return Err("two tasks held a mutex at once");
+    }
+    Ok(())
+}
+
 pub fn run() -> Result<(), &'static str> {
     SPAWNED_RAN.store(false, Ordering::Relaxed);
     YIELD_COUNT.store(0, Ordering::Relaxed);
@@ -378,6 +414,7 @@ pub fn run() -> Result<(), &'static str> {
     sleeping()?;
     sleepers_wake_in_order()?;
     wait_queue_notify()?;
+    mutex_excludes()?;
     wait_timeout()?;
     wake_from_interrupt()?;
     worker_runs_work()?;

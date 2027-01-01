@@ -5,6 +5,7 @@ version = "0.2.0"
 members = [
     "acpica-sys",
     "dx-base",
+    "filesystem",
     "dx-arch",
     "dx-kcore",
     "dx-acpi",
@@ -16,6 +17,7 @@ members = [
 default-members = [
     "acpica-sys",
     "dx-base",
+    "filesystem",
     "dx-arch",
     "dx-kcore",
     "dx-acpi",

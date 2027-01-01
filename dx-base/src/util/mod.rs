@@ -4,3 +4,4 @@ pub mod fmt;
 pub mod irq;
 pub mod mmio;
 pub mod ticks;
+pub mod time;
