@@ -16,7 +16,7 @@ To properly run this, you'll need a few things, mainly
 4. Patience
 
 A few extra things,
-* The ARM run scripts need `rust-objcopy`. You can get them with `cargo install cargo-binutils` and `rustup component add llvm-tools`
+* The ARM targets need `llvm-objcopy`: `rustup component add llvm-tools`
 * For x64, you will need OVMF. Put `OVMF_CODE.fd` and `OVMF_VARS.fd` in an `ovmf` folder at the repository root
 * For x64, you will need an ASL (ACPI source language) compiler to build `spcr.aml` once: `iasl scripts/spcr.asl`.
   I used `iasl`, so no guarantees anything works other than that.
@@ -26,35 +26,50 @@ A few extra things,
 To run it in QEMU,
 
 ```
-cargo run --release --target <YOUR_TARGET>
+cargo xtask run <ARCH> --release
 ```
 
-The supported targets are `aarch64-unknown-none` (the default), `armv7a-none-eabi` and `x86_64-unknown-none`. For x64,
-the run script also builds the UEFI loader, which boots the kernel.
+`<ARCH>` is `aarch64`, `armv7` or `x64`. `cargo xtask build <ARCH>` only builds. For x64, both also build the UEFI
+loader and fill the `esp` folder.
 
-On ARM, QEMU emulates a GICv2 by default. Set `DYNAMIX_GIC=3` to get a GICv3 instead,
-`DYNAMIX_EL2=on` to start the kernel at EL2 (HYP on 32-bit), `DYNAMIX_VIRTIO=pci` for a PCI keyboard, and `DYNAMIX_NO_KEYBOARD=1` to use the shell over the
-serial port.
+On ARM, QEMU emulates a GICv2 by default. Use `--gic 3` to get a GICv3 instead, `--el2 on` to start armv7 in HYP
+(aarch64 starts at EL2 unless you pass `--el2 off`), `--virtio-pci` to put the virtio devices behind PCI, and
+`--no-keyboard` to use the shell over the serial port.
 
-Set `DYNAMIX_DISK=<image>` to attach a raw disk image, and `DYNAMIX_DISK_TYPE=ahci` or `nvme` to attach it as something
-other than virtio.
+`fat32.img` is attached if it exists. Pick another raw image with `--disk <image>`, or none with `--no-disk`, and use
+`--disk-type ahci` or `nvme` to attach it as something other than virtio.
 
-The run scripts are `zsh` scripts, so you'll need `zsh` installed.
+`--gdb` pauses QEMU until a debugger connects. `cargo xtask run --help` lists everything, and whatever follows `--` is
+passed to QEMU as it is.
 
 ### Tests
 
-The host tests run on your own machine, so name its target (i.e. `aarch64-apple-darwin` on an Apple Silicon Mac). Without
-the `host-tests` feature, none of them are run.
+The host tests run on your own machine:
 
 ```
-cargo test -p dynamix-hosttests --features host-tests --target <YOUR_HOST_TARGET>
+cargo xtask test
 ```
 
-The self-tests run inside the kernel during boot, and print whether each passed:
+The kernel also has self-tests that run during boot. This boots each target in QEMU without a window, and fails if a
+self-test fails, the kernel faults, or the boot does not finish:
 
 ```
-cargo run --release --target <YOUR_TARGET> --features kernel/selftest
+cargo xtask test --boot [ARCH]...
 ```
+
+To watch them instead, use `cargo xtask run <ARCH> --selftest`. `cargo xtask check` type-checks every target.
+
+### Disk images
+
+`cargo xtask disk make` makes `fat32.img` with a few sample files, or with the contents of a folder given by
+`--from <folder>`. In the shell, `mount disk0 /mnt` mounts it (`lsblk` shows the number it was given).
+
+`cargo xtask disk check` repairs an image that was not unmounted, so that Dynamix mounts it writable again. It uses
+`fsck.fat` (from `dosfstools`), or `fsck_msdos` on macOS without it.
+
+### Fault reports
+
+Save the serial output of a fault to a file, and `cargo xtask symbolize <ARCH> <file>` names the functions in it.
 
 For running it on actual hardware, please note first that __I ABSOLUTELY CANNOT GUARANTEE THE SAFETY OF THE DEVICE YOU'RE
 RUNNING IT ON__. This kernel is mainly for my educational purposes, and may have bugs that can brick your device. __You're 

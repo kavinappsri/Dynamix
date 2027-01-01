@@ -141,7 +141,7 @@ fn in_image(address: usize) -> bool {
 }
 
 fn print_backtrace(out: &mut dyn Write, report: &FaultReport<'_>) {
-    let _ = writeln!(out, "backtrace (code addresses, symbolize with scripts/symbolize.py):");
+    let _ = writeln!(out, "backtrace (code addresses, symbolize with cargo xtask symbolize):");
 
     let mut n = 0;
     if let Some(pc) = report.pc {

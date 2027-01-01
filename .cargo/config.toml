@@ -1,13 +1,14 @@
 [build]
 target = "aarch64-unknown-none"
 
+[alias]
+# `host-tuple`, because the default target above is bare metal.
+xtask = "run --package xtask --target host-tuple --"
+
 [target.aarch64-unknown-none]
 rustflags = [
     "-C",
     "force-frame-pointers=yes",
-]
-runner = [
-    "scripts/run_aarch64.sh"
 ]
 
 [target.armv7a-none-eabi]
@@ -15,15 +16,9 @@ rustflags = [
     "-C",
     "force-frame-pointers=yes",
 ]
-runner = [
-    "scripts/run_armv7.sh"
-]
 
 [target.x86_64-unknown-none]
 rustflags = [
     "-C",
     "force-frame-pointers=yes",
-]
-runner = [
-    "scripts/run_x64.sh"
 ]

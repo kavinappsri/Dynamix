@@ -13,7 +13,7 @@ members = [
     "kernel",
     "hosttests",
     "bootproto"
-, "loader"]
+, "loader", "xtask"]
 default-members = [
     "acpica-sys",
     "dx-base",

@@ -32,3 +32,4 @@ ovmf/
 
 /scripts/spcr.aml
 /fat32.img
+/.run/
